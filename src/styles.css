@@ -360,3 +360,10 @@ input[type='color'] { padding: 0; width: 44px; height: 22px; background: none; }
 .curves-side > button.active { outline: 1px solid currentColor; }
 
 .fx-sub { margin-top: 6px; font-weight: 700; color: var(--text-dim); font-size: 10px; text-transform: uppercase; letter-spacing: 0.8px; }
+
+.qual { padding: 8px 10px; display: flex; flex-direction: column; gap: 6px; }
+.qual .prim-grid { padding: 0; }
+.qual-top { display: grid; grid-template-columns: auto auto 1fr; gap: 14px; align-items: center; }
+.qual-top .toggle-row { gap: 6px; }
+.hue-bar { position: relative; height: 10px; border-radius: 5px; background: linear-gradient(90deg, hsl(0,80%,50%), hsl(60,80%,50%), hsl(120,80%,50%), hsl(180,80%,50%), hsl(240,80%,50%), hsl(300,80%,50%), hsl(360,80%,50%)); }
+.hue-sel { position: absolute; top: -3px; bottom: -3px; border: 2px solid #fff; border-radius: 4px; box-shadow: 0 0 0 1px #000; }

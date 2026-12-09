@@ -65,7 +65,7 @@ function ClipStrip({ selectedId }: { selectedId?: string }) {
 
 function GradePanel({ clip: c }: { clip: Clip }) {
   const g = c.color;
-  const [tab, setTab] = useState<'primaries' | 'curves' | 'effects'>('primaries');
+  const [tab, setTab] = useState<'primaries' | 'curves' | 'qualifier' | 'effects'>('primaries');
   const up = (patch: Partial<ColorGrade>, live?: boolean) => useStore.getState().updateGrade(c.id, patch, live);
   return (
     <div className="grade-panel">
@@ -77,7 +77,7 @@ function GradePanel({ clip: c }: { clip: Clip }) {
       </div>
       <div className="primaries">
         <div className="grade-tabs">
-          {(['primaries', 'curves', 'effects'] as const).map((t) => (
+          {(['primaries', 'curves', 'qualifier', 'effects'] as const).map((t) => (
             <button key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>{t[0].toUpperCase() + t.slice(1)}</button>
           ))}
           <span style={{ flex: 1 }} />
@@ -98,6 +98,7 @@ function GradePanel({ clip: c }: { clip: Clip }) {
           </div>
         )}
         {tab === 'curves' && <CurvesEditor value={g.curves} onChange={(cv, l) => up({ curves: cv }, l)} />}
+        {tab === 'qualifier' && <QualifierPanel clip={c} />}
         {tab === 'effects' && (
           <div className="prim-grid">
             <Slider label="Blur" value={g.blur ?? 0} min={0} max={30} step={0.1} def={0} unit=" px" onChange={(v, l) => up({ blur: v }, l)} />
@@ -264,6 +265,42 @@ function MasterWheel({ value, range, onChange }: { value: number; range: number;
     <div className="master-wheel" onPointerDown={onDown} onDoubleClick={() => onChange(0, false)} title="Drag left/right · Double-click to reset">
       <div className="master-ticks" style={{ backgroundPositionX: `${value * 300}px` }} />
       <span className="master-val">{value >= 0 ? '+' : ''}{value.toFixed(2)}</span>
+    </div>
+  );
+}
+
+const DEFAULT_Q = { enabled: true, hue: 25, hueWidth: 40, satMin: 0.15, lumMin: 0.1, lumMax: 0.95, soft: 0.3, adjHue: 0, adjSat: 1, adjExp: 0, showMask: false };
+const Q_PRESETS: { name: string; q: Partial<typeof DEFAULT_Q> }[] = [
+  { name: 'Skin tones', q: { hue: 22, hueWidth: 36, satMin: 0.12, lumMin: 0.15, lumMax: 0.92 } },
+  { name: 'Sky blue', q: { hue: 210, hueWidth: 50, satMin: 0.15, lumMin: 0.2, lumMax: 1 } },
+  { name: 'Foliage', q: { hue: 100, hueWidth: 70, satMin: 0.12, lumMin: 0.05, lumMax: 0.9 } },
+  { name: 'Reds', q: { hue: 0, hueWidth: 30, satMin: 0.3, lumMin: 0.05, lumMax: 0.95 } },
+];
+
+function QualifierPanel({ clip: c }: { clip: Clip }) {
+  const q = { ...DEFAULT_Q, enabled: false, ...c.color.qualifier };
+  const set = (patch: Partial<typeof DEFAULT_Q>, live?: boolean) => useStore.getState().updateGrade(c.id, { qualifier: { ...q, ...patch } }, live);
+  return (
+    <div className="qual">
+      <div className="qual-top">
+        <label className="toggle-row"><span>Enable qualifier</span><input type="checkbox" checked={q.enabled} onChange={(e) => set({ enabled: e.target.checked })} /></label>
+        <label className="toggle-row"><span>Highlight selection</span><input type="checkbox" checked={q.showMask} onChange={(e) => set({ showMask: e.target.checked, enabled: true })} /></label>
+        <div className="btn-row">{Q_PRESETS.map((p) => <button key={p.name} className="small-btn" onClick={() => set({ ...p.q, enabled: true })}>{p.name}</button>)}</div>
+      </div>
+      <div className="hue-bar" style={{ ['--h' as any]: q.hue, ['--w' as any]: q.hueWidth }}>
+        <div className="hue-sel" style={{ left: `${((q.hue - q.hueWidth / 2 + 360) % 360) / 3.6}%`, width: `${q.hueWidth / 3.6}%` }} />
+      </div>
+      <div className="prim-grid">
+        <Slider label="Hue center" value={q.hue} min={0} max={360} step={1} def={25} unit="°" onChange={(v, l) => set({ hue: v }, l)} />
+        <Slider label="Hue width" value={q.hueWidth} min={2} max={180} step={1} def={40} unit="°" onChange={(v, l) => set({ hueWidth: v }, l)} />
+        <Slider label="Min saturation" value={q.satMin} min={0} max={1} step={0.01} def={0.15} onChange={(v, l) => set({ satMin: v }, l)} />
+        <Slider label="Softness" value={q.soft} min={0} max={1} step={0.01} def={0.3} onChange={(v, l) => set({ soft: v }, l)} />
+        <Slider label="Luma low" value={q.lumMin} min={0} max={1} step={0.01} def={0.1} onChange={(v, l) => set({ lumMin: v }, l)} />
+        <Slider label="Luma high" value={q.lumMax} min={0} max={1} step={0.01} def={0.95} onChange={(v, l) => set({ lumMax: v }, l)} />
+        <Slider label="→ Hue shift" value={q.adjHue} min={-90} max={90} step={0.5} def={0} unit="°" onChange={(v, l) => set({ adjHue: v }, l)} />
+        <Slider label="→ Saturation" value={q.adjSat} min={0} max={2} step={0.01} def={1} format={(v) => `${Math.round(v * 100)}`} onChange={(v, l) => set({ adjSat: v }, l)} />
+        <Slider label="→ Exposure" value={q.adjExp} min={-2} max={2} step={0.01} def={0} unit=" EV" onChange={(v, l) => set({ adjExp: v }, l)} />
+      </div>
     </div>
   );
 }

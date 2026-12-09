@@ -51,6 +51,7 @@ uniform sampler3D u_lut;
 uniform sampler2D u_curve;
 uniform float u_hasCurve, u_blur, u_sharpen, u_grain, u_seed;
 uniform vec2 u_texel;
+uniform float u_qOn, u_qHue, u_qWidth, u_qSat, u_qLumMin, u_qLumMax, u_qSoft, u_qAdjHue, u_qAdjSat, u_qAdjExp, u_qShow;
 uniform float u_hasLut, u_lutMix, u_lutSize;
 uniform vec4 u_lift, u_gamma, u_gain, u_offset;
 uniform float u_exposure, u_contrast, u_pivot, u_sat, u_temp, u_tint, u_hue, u_high, u_shad, u_vig, u_bypass;
@@ -73,6 +74,30 @@ vec3 hueRotate(vec3 c, float deg){
   return toRGB * yiq;
 }
 
+vec3 rgb2hsl(vec3 c){
+  float mx = max(c.r, max(c.g, c.b)), mn = min(c.r, min(c.g, c.b));
+  float l = (mx + mn) * 0.5, d = mx - mn, h = 0.0, s = 0.0;
+  if (d > 1e-5) {
+    s = l > 0.5 ? d / (2.0 - mx - mn) : d / (mx + mn);
+    if (mx == c.r) h = (c.g - c.b) / d + (c.g < c.b ? 6.0 : 0.0);
+    else if (mx == c.g) h = (c.b - c.r) / d + 2.0;
+    else h = (c.r - c.g) / d + 4.0;
+    h *= 60.0;
+  }
+  return vec3(h, s, l);
+}
+
+float qualMask(vec3 c){
+  vec3 hsl = rgb2hsl(clamp(c, 0.0, 1.0));
+  float dh = abs(mod(hsl.x - u_qHue + 540.0, 360.0) - 180.0);
+  float sw = max(1.0, u_qWidth * 0.5);
+  float soft = 0.02 + u_qSoft * 0.3;
+  float mh = 1.0 - smoothstep(sw, sw + soft * 180.0, dh);
+  float ms = smoothstep(u_qSat - soft, u_qSat + soft, hsl.y);
+  float ml = smoothstep(u_qLumMin - soft, u_qLumMin + soft, hsl.z) * (1.0 - smoothstep(u_qLumMax - soft, u_qLumMax + soft, hsl.z));
+  return mh * ms * ml;
+}
+
 vec3 grade(vec3 c){
   if (u_bypass > 0.5) return c;
   c *= exp2(u_exposure);
@@ -91,6 +116,15 @@ vec3 grade(vec3 c){
   c = mix(vec3(l), c, u_sat);
   if (abs(u_hue) > 0.01) c = hueRotate(c, u_hue);
   c = clamp(c, 0.0, 1.0);
+  if (u_qOn > 0.5) {
+    float m = qualMask(c);
+    vec3 q = c * exp2(u_qAdjExp);
+    float ql = dot(q, W709);
+    q = mix(vec3(ql), q, u_qAdjSat);
+    if (abs(u_qAdjHue) > 0.01) q = hueRotate(q, u_qAdjHue);
+    c = mix(c, q, m);
+    if (u_qShow > 0.5) c = mix(vec3(dot(c, W709) * 0.25), c, m);
+  }
   if (u_hasCurve > 0.5) {
     c = vec3(texture(u_curve, vec2(c.r * 255.0 / 256.0 + 0.5 / 256.0, 0.5)).r,
              texture(u_curve, vec2(c.g * 255.0 / 256.0 + 0.5 / 256.0, 0.5)).g,
@@ -328,6 +362,14 @@ export class GLRenderer {
     gl.uniform1f(u.u_grain, on ? g.grain ?? 0 : 0);
     gl.uniform1f(u.u_seed, (this.frameNo % 97) * 1.37);
     gl.uniform2f(u.u_texel, 1 / Math.max(1, texW), 1 / Math.max(1, texH));
+    const q = on && g.qualifier?.enabled ? g.qualifier : null;
+    gl.uniform1f(u.u_qOn, q ? 1 : 0);
+    if (q) {
+      gl.uniform1f(u.u_qHue, q.hue); gl.uniform1f(u.u_qWidth, q.hueWidth); gl.uniform1f(u.u_qSat, q.satMin);
+      gl.uniform1f(u.u_qLumMin, q.lumMin); gl.uniform1f(u.u_qLumMax, q.lumMax); gl.uniform1f(u.u_qSoft, q.soft);
+      gl.uniform1f(u.u_qAdjHue, q.adjHue); gl.uniform1f(u.u_qAdjSat, q.adjSat); gl.uniform1f(u.u_qAdjExp, q.adjExp);
+      gl.uniform1f(u.u_qShow, q.showMask ? 1 : 0);
+    }
     const curves = on && !isIdentity(g.curves) ? g.curves! : null;
     gl.activeTexture(gl.TEXTURE2);
     if (curves) {

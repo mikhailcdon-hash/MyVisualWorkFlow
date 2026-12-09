@@ -38,6 +38,21 @@ export interface MediaItem {
   error?: string;
 }
 
+/** HSL qualifier: isolate a color range (e.g. skin, sky) and adjust only that. */
+export interface Qualifier {
+  enabled: boolean;
+  hue: number; // center, degrees 0..360
+  hueWidth: number; // degrees
+  satMin: number; // 0..1
+  lumMin: number;
+  lumMax: number;
+  soft: number; // 0..1 edge softness
+  adjHue: number; // degrees
+  adjSat: number; // multiplier
+  adjExp: number; // stops
+  showMask: boolean;
+}
+
 export type CurvePoint = [number, number];
 export interface Curves { y: CurvePoint[]; r: CurvePoint[]; g: CurvePoint[]; b: CurvePoint[] }
 
@@ -61,6 +76,7 @@ export interface ColorGrade {
   sharpen?: number; // 0..2
   grain?: number; // 0..1
   curves?: Curves;
+  qualifier?: Qualifier;
   lutId: string | null;
   lutMix: number; // 0..1
   bypass: boolean;

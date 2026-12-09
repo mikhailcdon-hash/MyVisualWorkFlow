@@ -120,6 +120,7 @@ scripts/e2e.mjs  automated end-to-end test that drives the real app
 - [x] Titles with fonts, outline, shadow, background box and 4 animations; solid colors; adjustment clips
 - [x] Color page: Lift/Gamma/Gain/Offset wheels with master, primaries, LUT import + 8 built-in looks, bypass, copy/paste grade, apply to all
 - [x] Custom curves (Y/R/G/B), blur, sharpen and film grain per clip
+- [x] HSL qualifier (secondary correction) with skin/sky/foliage presets and a highlight view
 - [x] Subtitles: import .srt onto a subtitle track, export titles as .srt
 - [x] Scopes: RGB parade, luma waveform, vectorscope, histogram
 - [x] Clip audio EQ (low/mid/high), compressor, noise reduction (export) with a one-click "Voice" preset
@@ -132,7 +133,7 @@ scripts/e2e.mjs  automated end-to-end test that drives the real app
 **Next**
 - [ ] Keyframes for color grades, plus a curve/graph editor for keyframes
 - [ ] Replace / fit-to-fill edits, ripple overwrite, slip & slide tools
-- [ ] Node-based color graph with qualifiers (HSL keying), power windows and tracking
+- [ ] Node-based color graph, power windows (shape masks) and tracking
 - [ ] Hue vs Hue/Sat/Lum curves and shot color match
 - [ ] Track-level audio effects, loudness meter (LUFS) and loudness normalization on export
 - [ ] Speed ramps, freeze frames, reverse clips, optical-flow retiming
