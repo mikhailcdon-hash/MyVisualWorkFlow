@@ -55,6 +55,7 @@ export async function exportProject(p: Project, o: ExportOptions, onProgress: (p
       fadeIn: c.start >= o.rangeStart ? c.fadeIn : 0, fadeOut: clipEnd(c) <= o.rangeEnd ? c.fadeOut : 0,
       // keyframed clip volume, relative to the base volume already applied above
       fx: c.audioFx,
+      trackId: track.id,
       volumeKeys: c.keyframes?.volume?.length ? c.keyframes.volume.map((k) => ({ t: k.t - keyShift, v: c.volume > 0 ? k.v / c.volume : 0 })) : undefined,
     });
   }
@@ -62,6 +63,7 @@ export async function exportProject(p: Project, o: ExportOptions, onProgress: (p
   await api.exportStart({
     outPath: o.outPath, width: W, height: H, fps, duration, codec: o.codec, quality: o.quality,
     bitrateMbps: o.bitrateMbps, masterVolume: p.masterVolume, audioClips, loudness: o.loudness ?? null,
+    trackFx: Object.fromEntries(p.tracks.filter((t) => t.kind === 'audio' && t.fx).map((t) => [t.id, t.fx!])),
   });
 
   // audio-only formats: no frames to render, ffmpeg just mixes the audio

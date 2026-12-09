@@ -14,7 +14,8 @@ import { clipsNear, evaluateAudio, evaluateVisual } from './evaluate';
 import { baseLayer, playablePath, staticLayer } from './sources';
 import { projectDuration } from '../model';
 
-interface TrackBus { gain: GainNode; pan: StereoPannerNode; analyser: AnalyserNode }
+// Track bus: fader gain -> channel-strip fx (80 Hz high-pass, 3-band EQ, compressor) -> pan -> meter/master
+interface TrackBus { gain: GainNode; pan: StereoPannerNode; analyser: AnalyserNode; hpf: BiquadFilterNode; low: BiquadFilterNode; mid: BiquadFilterNode; high: BiquadFilterNode; comp: DynamicsCompressorNode }
 interface AudioVoice { el: HTMLAudioElement; src: MediaElementAudioSourceNode; gain: GainNode; pan: StereoPannerNode; low: BiquadFilterNode; mid: BiquadFilterNode; high: BiquadFilterNode; comp: DynamicsCompressorNode; trackId: string; mediaPath: string }
 
 type FrameListener = (canvas: HTMLCanvasElement) => void;
@@ -98,9 +99,16 @@ export class PreviewEngine {
     const pan = ctx.createStereoPanner();
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 1024;
-    gain.connect(pan).connect(analyser);
+    // High-pass is bypassed by turning it into a 0 dB peaking filter (exact identity)
+    const hpf = ctx.createBiquadFilter(); hpf.type = 'peaking'; hpf.frequency.value = 80; hpf.gain.value = 0;
+    const low = ctx.createBiquadFilter(); low.type = 'lowshelf'; low.frequency.value = 120;
+    const mid = ctx.createBiquadFilter(); mid.type = 'peaking'; mid.frequency.value = 1000; mid.Q.value = 0.9;
+    const high = ctx.createBiquadFilter(); high.type = 'highshelf'; high.frequency.value = 6000;
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.value = 0; comp.ratio.value = 1; comp.knee.value = 0;
+    gain.connect(hpf).connect(low).connect(mid).connect(high).connect(comp).connect(pan).connect(analyser);
     pan.connect(this.master!);
-    b = { gain, pan, analyser };
+    b = { gain, pan, analyser, hpf, low, mid, high, comp };
     this.buses.set(trackId, b);
     return b;
   }
@@ -255,6 +263,16 @@ export class PreviewEngine {
         const anySolo = p.tracks.some((x) => x.kind === 'audio' && x.solo);
         b.gain.gain.value = tr.muted || (anySolo && !tr.solo) ? 0 : tr.volume;
         b.pan.pan.value = tr.pan;
+        const fx = tr.fx;
+        const hpType: BiquadFilterType = fx?.hpf ? 'highpass' : 'peaking';
+        if (b.hpf.type !== hpType) { b.hpf.type = hpType; b.hpf.Q.value = fx?.hpf ? Math.SQRT1_2 : 1; }
+        b.low.gain.value = fx?.eqLow ?? 0;
+        b.mid.gain.value = fx?.eqMid ?? 0;
+        b.high.gain.value = fx?.eqHigh ?? 0;
+        const amt = fx?.comp ?? 0;
+        b.comp.threshold.value = amt > 0 ? -10 - 30 * amt : 0;
+        b.comp.ratio.value = amt > 0 ? 1 + 7 * amt : 1;
+        b.comp.knee.value = amt > 0 ? 10 : 0;
       }
     }
     for (const [id, v] of this.voices) if (!audible.has(id) && !v.el.paused) v.el.pause();

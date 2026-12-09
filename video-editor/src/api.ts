@@ -28,7 +28,9 @@ export interface ExportSettings {
   audioBitrate?: number;
   loudness?: number | null; // normalize to this integrated loudness (LUFS)
   masterVolume: number;
-  audioClips: { file: string; start: number; in: number; duration: number; volume: number; pan: number; fadeIn: number; fadeOut: number; speed: number; volumeKeys?: { t: number; v: number }[]; fx?: { low: number; mid: number; high: number; comp: number; denoise: number } }[];
+  audioClips: { file: string; start: number; in: number; duration: number; volume: number; pan: number; fadeIn: number; fadeOut: number; speed: number; volumeKeys?: { t: number; v: number }[]; fx?: { low: number; mid: number; high: number; comp: number; denoise: number }; trackId?: string }[];
+  /** Channel-strip effects of audio tracks, by track id (applied after a track's clips are summed). */
+  trackFx?: Record<string, import('./types').TrackFx>;
 }
 
 /** An entry of the recent-projects list kept by the main process (electron/recent.cjs). */

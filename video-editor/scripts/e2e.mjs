@@ -294,5 +294,21 @@ await page.locator('.tl-switcher').click();
 await sleep(300);
 await shot('15-timelines');
 await page.keyboard.press('Escape');
+// M20: animated exposure on a clip + track fx, then export a short range
+const m20 = await page.evaluate(async (o) => {
+  const M = window.__myvideo;
+  const s = M.useStore.getState();
+  const p = s.project;
+  const c = p.clips.find((x) => x.mediaId && p.tracks.find((t) => t.id === x.trackId).kind === 'video');
+  s.updateClip(c.id, { keyframes: { ...(c.keyframes || {}), 'c.exposure': [{ t: 0, v: -2, ease: 'linear' }, { t: Math.min(1.5, c.duration), v: 1, ease: 'linear' }] } });
+  const a1 = p.tracks.find((t) => t.kind === 'audio');
+  s.updateTrack(a1.id, { fx: { eqLow: 4, eqMid: 0, eqHigh: -3, comp: 0.4, hpf: true } });
+  M.useStore.setState({ page: 'audio' });
+  const proj = M.useStore.getState().project;
+  try { await M.exportProject(proj, { outPath: o, height: 360, codec: 'h264', quality: 'low', rangeStart: c.start, rangeEnd: c.start + 2 }, () => {}, { cancelled: false }); return 'ok'; } catch (e) { return 'ERR ' + e.message; }
+}, path.join(outDir, 'm20.mp4'));
+console.log('m20 export', m20);
+await sleep(500);
+await shot('16-track-fx');
 console.log('console errors:', errors.length ? errors.slice(0, 10).join('\n') : 'none');
 await app.close();

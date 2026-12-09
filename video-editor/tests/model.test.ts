@@ -455,3 +455,62 @@ describe('multiple timelines', () => {
     expect(t[0].markers).toEqual([]);
   });
 });
+
+import { hasGradeKeys, keyframeTimes, propKeyTimes, setPropAt, shiftKeyframes, withoutGradeKeys } from '../src/model';
+
+describe('color grade keyframes', () => {
+  const graded = () => {
+    let c = clip(10, 4);
+    c = setKeyframe(c, 'c.exposure', 0, 0);
+    c = setKeyframe(c, 'c.exposure', 2, 2);
+    c = setKeyframe(c, 'c.gain', 2, 0.5);
+    return c;
+  };
+
+  it('resolves an animated exposure between two keys (and the gain master)', () => {
+    const c = graded();
+    expect(resolveClip(c, 10).color.exposure).toBeCloseTo(0);
+    expect(resolveClip(c, 11).color.exposure).toBeCloseTo(1);
+    expect(resolveClip(c, 13).color.exposure).toBeCloseTo(2);
+    const r = resolveClip(c, 11);
+    expect(r.color.gain).toEqual([0, 0, 0, 0.5]);
+    expect(c.color.exposure).toBe(0); // static grade untouched
+    expect(gradeChain(r)[0].exposure).toBeCloseTo(1); // what the renderer gets
+    expect(hasGradeKeys(c)).toBe(true);
+    expect(keyframeTimes(c)).toEqual([10, 12]);
+    expect(propKeyTimes(c, ['c.gain'])).toEqual([12]);
+  });
+
+  it('preview/export evaluation sees the animated grade', () => {
+    const p = newProject();
+    const tr = p.tracks.find((t) => t.kind === 'video')!;
+    const c = { ...graded(), trackId: tr.id };
+    const items = evaluateVisual({ ...p, clips: [c] }, 11);
+    expect(items[0].clip.color.exposure).toBeCloseTo(1);
+  });
+
+  it('splitting a clip keeps the color animation continuous', () => {
+    const c = graded();
+    const [l, r] = splitClip(c, 11)!;
+    for (const t of [10.5, 11, 11.5, 12, 13]) {
+      const src = t < 11 ? l : r;
+      expect(resolveClip(src, t).color.exposure).toBeCloseTo(resolveClip(c, t).color.exposure);
+    }
+    expect(r.keyframes!['c.exposure']![0]).toMatchObject({ t: 0, v: 1 });
+    // trimming the head (shiftKeyframes) keeps values too
+    const trimmed = { ...c, start: 11.5, duration: 2.5, keyframes: shiftKeyframes(c, 1.5) };
+    expect(resolveClip(trimmed, 11.5).color.exposure).toBeCloseTo(1.5);
+  });
+
+  it('setPropAt edits the key when animated, else the static grade; keys can be cleared', () => {
+    const c = graded();
+    expect(setPropAt(c, 'c.exposure', 12, 3, 25).keyframes!['c.exposure']![1].v).toBe(3);
+    const s = setPropAt(c, 'c.contrast', 12, 1.4, 25);
+    expect(s.color.contrast).toBe(1.4);
+    expect(s.keyframes!['c.contrast']).toBeUndefined();
+    expect(setPropAt(c, 'c.lift', 12, -0.2, 25).color.lift[3]).toBe(-0.2);
+    const k = withoutGradeKeys({ ...c.keyframes, x: [{ t: 0, v: 5, ease: 'linear' }] });
+    expect(Object.keys(k!)).toEqual(['x']);
+    expect(withoutGradeKeys(c.keyframes)).toBeUndefined();
+  });
+});

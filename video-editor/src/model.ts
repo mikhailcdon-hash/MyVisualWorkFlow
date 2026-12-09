@@ -1,7 +1,7 @@
 // Factories and pure helpers for the project model. No React, no DOM, so these
 // are easy to unit test.
 import { nanoid } from 'nanoid';
-import type { Clip, ColorGrade, Keyframe, KeyProp, MediaItem, Project, TitleData, Track, TrackKind, Transform } from './types';
+import type { Clip, ColorGrade, GradeKeyProp, Keyframe, KeyProp, MediaItem, Project, TitleData, Track, TrackKind, Transform } from './types';
 
 export const uid = () => nanoid(10);
 
@@ -205,6 +205,7 @@ export const fromDb = (db: number) => Math.pow(10, db / 20);
 // ---------- keyframes ----------
 
 export function baseValue(c: Clip, prop: KeyProp): number {
+  if (isGradeKey(prop)) return gradeKeyValue(c.color, prop);
   return prop === 'volume' ? c.volume : c.transform[prop];
 }
 
@@ -238,11 +239,13 @@ export function resolveClip(c: Clip, t: number): Clip {
   if (!entries.length) return c;
   const tr = { ...c.transform };
   let volume = c.volume;
+  let color: ColorGrade | null = null;
   for (const [prop, kfs] of entries) {
     const v = kfValueAt(kfs, t - c.start);
-    if (prop === 'volume') volume = v; else tr[prop] = v;
+    if (isGradeKey(prop)) color = withGradeKeyValue(color || c.color, prop, v);
+    else if (prop === 'volume') volume = v; else tr[prop] = v;
   }
-  return { ...c, transform: tr, volume };
+  return { ...c, transform: tr, volume, color: color || c.color };
 }
 
 /** Add or update a keyframe at local time lt (snapped to frames by the caller). */
@@ -274,6 +277,12 @@ export function setPropAt(c: Clip, prop: KeyProp, t: number, v: number, fps: num
     const lt = Math.min(c.duration, Math.max(0, snapFrame(t - c.start, fps)));
     return setKeyframe(c, prop, lt, v);
   }
+  return withBaseValue(c, prop, v);
+}
+
+/** The clip with the static (un-keyframed) value of `prop` set to v. */
+export function withBaseValue(c: Clip, prop: KeyProp, v: number): Clip {
+  if (isGradeKey(prop)) return { ...c, color: withGradeKeyValue(c.color, prop, v) };
   return prop === 'volume' ? { ...c, volume: v } : { ...c, transform: { ...c.transform, [prop]: v } };
 }
 
@@ -565,7 +574,7 @@ export function gradeChain(c: Clip): ColorGrade[] {
 
 /** True when any node of the clip changes the image (for the "graded" dots). */
 export function clipHasGrade(c: Clip): boolean {
-  return !isNeutralGrade(c.color) || (c.nodes || []).some((n) => !isNeutralGrade(n.grade));
+  return !isNeutralGrade(c.color) || (c.nodes || []).some((n) => !isNeutralGrade(n.grade)) || hasGradeKeys(c);
 }
 
 // ---------- multiple timelines ----------
@@ -755,4 +764,51 @@ export function describeTimelineChange(a: Project, b: Project): string | null {
     if (o && o.name !== t.name) return `Rename timeline to ${t.name}`;
   }
   return null;
+}
+
+// ---------- animated color grades (node 1 keyframes) ----------
+// Grade keyframes live in clip.keyframes next to the transform/volume ones, under
+// 'c.<field>' props, so split/trim/roll (shiftKeyframes), timeline diamonds
+// (keyframeTimes) and resolveClip (preview + export) handle them like any other.
+
+/** Node-1 grade params that can be keyframed, in UI order. */
+export const GRADE_KEY_PROPS: GradeKeyProp[] = ['c.exposure', 'c.contrast', 'c.saturation', 'c.temperature', 'c.tint', 'c.hue', 'c.lift', 'c.gamma', 'c.gain'];
+
+export const isGradeKey = (p: KeyProp): p is GradeKeyProp => p.startsWith('c.');
+
+type WheelField = 'lift' | 'gamma' | 'gain';
+const isWheel = (f: string): f is WheelField => f === 'lift' || f === 'gamma' || f === 'gain';
+
+/** Current value of a keyframeable grade param (the master component for lift/gamma/gain). */
+export function gradeKeyValue(g: ColorGrade, p: GradeKeyProp): number {
+  const f = p.slice(2) as keyof ColorGrade;
+  if (isWheel(f)) return g[f][3];
+  return g[f] as number;
+}
+
+/** A copy of grade `g` with the param `p` set to v. */
+export function withGradeKeyValue(g: ColorGrade, p: GradeKeyProp, v: number): ColorGrade {
+  const f = p.slice(2);
+  if (isWheel(f)) { const w = [...g[f]] as ColorGrade[WheelField]; w[3] = v; return { ...g, [f]: w }; }
+  return { ...g, [f]: v };
+}
+
+/** True when the clip has any color (grade) keyframes. */
+export function hasGradeKeys(c: Clip): boolean {
+  return GRADE_KEY_PROPS.some((p) => !!c.keyframes?.[p]?.length);
+}
+
+/** Keyframes with every grade key removed (undefined when nothing is left). */
+export function withoutGradeKeys(kf: Clip['keyframes']): Clip['keyframes'] {
+  if (!kf) return undefined;
+  const out = { ...kf };
+  for (const p of GRADE_KEY_PROPS) delete out[p];
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** Sorted timeline times of the keyframes of only `props`. */
+export function propKeyTimes(c: Clip, props: readonly KeyProp[]): number[] {
+  const set = new Set<number>();
+  for (const p of props) for (const k of c.keyframes?.[p] || []) set.add(+(c.start + k.t).toFixed(5));
+  return [...set].sort((a, b) => a - b);
 }

@@ -1,8 +1,8 @@
 // Audio page: a mixing console with one channel strip per audio track
-// (fader, pan, mute, solo, live peak meter) plus the master bus.
+// (channel-strip fx, fader, pan, mute, solo, live peak meter) plus the master bus.
 import React, { useEffect, useRef } from 'react';
 import { useStore } from '../store';
-import type { Track } from '../types';
+import type { Track, TrackFx } from '../types';
 import { fromDb, toDb } from '../model';
 import { getEngine } from '../engine/preview';
 import type { LoudnessMeter } from '../engine/loudness';
@@ -29,7 +29,9 @@ function Mixer() {
     <div className="mixer">
       <div className="mixer-title">Mixer</div>
       <div className="mixer-strips">
-        {tracks.map((t) => <Strip key={t.id} track={t} />)}
+        <div className="mixer-tracks">
+          {tracks.map((t) => <Strip key={t.id} track={t} />)}
+        </div>
         <div className="strip master">
           <div className="strip-name">Master</div>
           <Fader value={master} onChange={(v, l) => useStore.getState().updateProjectSettings({ masterVolume: v }, l)} meterKey="master" />
@@ -42,9 +44,15 @@ function Mixer() {
 
 function Strip({ track: t }: { track: Track }) {
   const up = (patch: Partial<Track>, live?: boolean) => useStore.getState().updateTrack(t.id, patch, live);
+  const active = fxActive(t.fx);
   return (
-    <div className="strip">
-      <div className="strip-name">{t.name}</div>
+    <div className="strip" data-track={t.id}>
+      <div className="strip-name">
+        <span className="strip-title" title={t.name}>{t.name}</span>
+        <span className={`fx-badge${active ? ' on' : ''}`} title={active ? 'Track effects active (double-click to bypass all)' : 'No track effects'}
+          onDoubleClick={() => active && up({ fx: undefined })}>FX</span>
+      </div>
+      <StripFx track={t} />
       <div className="pan-knob" title="Pan (drag, double-click to center)"
         onDoubleClick={() => up({ pan: 0 })}
         onPointerDown={(e) => {
@@ -63,6 +71,67 @@ function Strip({ track: t }: { track: Track }) {
         <button className={t.solo ? 'on-yellow' : ''} onClick={() => up({ solo: !t.solo })}>S</button>
       </div>
       <Fader value={t.volume} onChange={(v, l) => up({ volume: v }, l)} meterKey={t.id} />
+    </div>
+  );
+}
+
+const FX_NEUTRAL: TrackFx = { eqLow: 0, eqMid: 0, eqHigh: 0, comp: 0, hpf: false };
+
+/** True when a track's channel-strip effects change the sound. */
+function fxActive(fx?: TrackFx) {
+  return !!fx && (!!fx.hpf || Math.abs(fx.eqLow) > 0.05 || Math.abs(fx.eqMid) > 0.05 || Math.abs(fx.eqHigh) > 0.05 || fx.comp > 0);
+}
+
+/** Channel-strip effects: 3-band EQ, compressor amount and 80 Hz high-pass. */
+function StripFx({ track: t }: { track: Track }) {
+  const fx = { ...FX_NEUTRAL, ...t.fx };
+  const set = (patch: Partial<TrackFx>, live?: boolean) => {
+    const next = { ...fx, ...patch };
+    // store nothing when every effect is neutral (keeps old projects / exports identical)
+    useStore.getState().updateTrack(t.id, { fx: fxActive(next) ? next : undefined }, live);
+  };
+  const db = (v: number) => `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`;
+  return (
+    <div className="strip-fx">
+      <div className="fx-row">
+        <MiniKnob label="Lo" value={fx.eqLow} min={-12} max={12} fmt={db} title="Low shelf 120 Hz" onChange={(v, l) => set({ eqLow: v }, l)} />
+        <MiniKnob label="Mid" value={fx.eqMid} min={-12} max={12} fmt={db} title="Mid peak 1 kHz" onChange={(v, l) => set({ eqMid: v }, l)} />
+        <MiniKnob label="Hi" value={fx.eqHigh} min={-12} max={12} fmt={db} title="High shelf 6 kHz" onChange={(v, l) => set({ eqHigh: v }, l)} />
+      </div>
+      <div className="fx-row">
+        <button className={`fx-hpf${fx.hpf ? ' on' : ''}`} title="High-pass filter at 80 Hz (removes rumble)" onClick={() => set({ hpf: !fx.hpf })}>HPF</button>
+        <MiniKnob label="Comp" value={fx.comp} min={0} max={1} fmt={(v) => `${Math.round(v * 100)}%`} title="Compressor amount" onChange={(v, l) => set({ comp: v }, l)} />
+      </div>
+    </div>
+  );
+}
+
+/** Small rotary knob: drag up/down (Alt = fine), double-click resets to the neutral value. */
+function MiniKnob({ label, value, min, max, fmt, title, onChange }: { label: string; value: number; min: number; max: number; fmt: (v: number) => string; title: string; onChange: (v: number, live: boolean) => void }) {
+  const zero = Math.max(min, Math.min(max, 0));
+  const frac = (value - min) / (max - min);
+  const onDown = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const sy = e.clientY, sv = value;
+    let last = sv, moved = false;
+    const move = (ev: PointerEvent) => {
+      moved = true;
+      const k = ev.altKey ? 0.2 : 1;
+      const raw = Math.max(min, Math.min(max, sv - ((ev.clientY - sy) / 120) * (max - min) * k));
+      last = Math.round(raw * 100) / 100;
+      onChange(last, true);
+    };
+    const end = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); if (moved) onChange(last, false); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', end);
+  };
+  const changed = Math.abs(value - zero) > 0.005;
+  return (
+    <div className={`mini-knob${changed ? ' changed' : ''}`} title={`${title}: ${fmt(value)} · drag · Alt = fine · double-click = reset`}
+      data-fx={label.toLowerCase()} onPointerDown={onDown} onDoubleClick={() => onChange(zero, false)}>
+      <div className="mk-dial"><div className="mk-ind" style={{ transform: `rotate(${(frac - 0.5) * 270}deg)` }} /></div>
+      <span>{changed ? fmt(value).replace(' dB', '') : label}</span>
     </div>
   );
 }

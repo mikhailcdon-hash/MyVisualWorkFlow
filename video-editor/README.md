@@ -154,12 +154,14 @@ scripts/e2e.mjs  automated end-to-end test that drives the real app
 - [x] Recovers from GPU resets (WebGL context loss)
 - [x] Multiple timelines per project (toolbar switcher + Timelines section in the Media Pool)
 - [x] Hue vs Hue, Hue vs Sat, Hue vs Lum and Lum vs Sat curves (per color node)
+- [x] Animate color grades with keyframes (exposure, contrast, saturation, hue, temperature, tint, lift/gamma/gain master)
+- [x] Track-level audio effects on the mixer: 3-band EQ, compressor, high-pass filter (preview and export)
 
 **Next**
-- [ ] Keyframes for color grades, plus a curve/graph editor for keyframes
+- [ ] A curve/graph editor for keyframes
 - [ ] Replace / fit-to-fill edits, ripple overwrite
 - [ ] Parallel/layer color nodes, window tracking
-- [ ] Track-level audio effects and buses
+- [ ] Audio buses and more track effects (gate, de-esser, reverb)
 - [ ] Speed ramps and optical-flow retiming
 - [ ] Multicam editing, compound clips, nested timelines
 - [ ] Auto-captions (speech to text)

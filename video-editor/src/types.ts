@@ -12,7 +12,12 @@ export interface Track {
   solo: boolean;
   volume: number; // audio track fader, linear gain (1 = 0 dB)
   pan: number; // -1 left .. 1 right
+  /** Audio track channel-strip effects (Audio page). Undefined = no effect. */
+  fx?: TrackFx;
 }
+
+/** Per-track audio effects: EQ bands in dB (-12..+12), compressor amount 0..1, 80 Hz high-pass. */
+export interface TrackFx { eqLow: number; eqMid: number; eqHigh: number; comp: number; gate?: number; hpf?: boolean }
 
 export type MediaKind = 'video' | 'audio' | 'image';
 
@@ -140,7 +145,9 @@ export interface TitleData {
   animation: TitleAnimation;
 }
 
-export type KeyProp = 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'volume';
+/** Animatable node-1 grade params ('c.lift' / 'c.gamma' / 'c.gain' = the wheel's master component). */
+export type GradeKeyProp = 'c.exposure' | 'c.contrast' | 'c.saturation' | 'c.temperature' | 'c.tint' | 'c.hue' | 'c.lift' | 'c.gamma' | 'c.gain';
+export type KeyProp = 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'volume' | GradeKeyProp;
 
 export interface Keyframe {
   t: number; // seconds from the clip's start

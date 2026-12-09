@@ -4,11 +4,12 @@
 // LUT list and on-viewer window edit the node selected in the node strip.
 import React, { useEffect, useRef, useState } from 'react';
 import { useStore } from '../store';
-import type { Clip, ColorGrade, GradeNode, Still } from '../types';
+import type { Clip, ColorGrade, GradeKeyProp, GradeNode, Still } from '../types';
 import { api, mediaUrl } from '../api';
 import {
   addGradeNode, clipHasGrade, cloneGradeNodes, defaultGrade, formatTC, isNeutralGrade, nodeCount, nodeEnabled, nodeGrade,
   removeGradeNode, setGradeNodeEnabled,
+  GRADE_KEY_PROPS, gradeKeyValue, hasGradeKeys, propKeyTimes, removeKeyframe, resolveClip, setKeyframe, snapFrame, withBaseValue, withoutGradeKeys,
 } from '../model';
 import { builtinLuts, parseCube, registerLut } from '../engine/lut';
 import Viewer from './Viewer';
@@ -80,13 +81,26 @@ function GradePanel({ clip: c }: { clip: Clip }) {
   const g = nodeGrade(c, ni);
   const [tab, setTab] = useState<'primaries' | 'curves' | 'qualifier' | 'window' | 'effects'>('primaries');
   const up: UpGrade = (patch, live) => useStore.getState().updateNodeGrade(c.id, ni, patch, live);
+  // node 1 params can be keyframed (◆ buttons); other nodes are static
+  const k = useGradeKeys(c, ni === 0);
+  const wheel = (field: 'lift' | 'gamma' | 'gain' | 'offset', label: string, range: number, masterRange: number) => {
+    const prop = field === 'offset' ? null : (`c.${field}` as GradeKeyProp);
+    const value = k ? k.disp[field] : g[field];
+    const onChange = (v: V4, l: boolean) => {
+      if (!k || !prop || !c.keyframes?.[prop]?.length) return up({ [field]: v } as Partial<ColorGrade>, l);
+      // master animated: the color puck edits the static r/g/b, the master ring the key at the playhead
+      if (v[3] === value[3]) up({ [field]: [v[0], v[1], v[2], c.color[field][3]] } as Partial<ColorGrade>, l);
+      else k.set(prop, v[3], l);
+    };
+    return <ColorWheel label={label} value={value} range={range} masterRange={masterRange} onChange={onChange} keyCtl={k && prop ? <GradeKeyButtons k={k} prop={prop} /> : undefined} />;
+  };
   return (
     <div className="grade-panel">
       <div className="wheels">
-        <ColorWheel label="Lift" value={g.lift} range={0.3} masterRange={0.5} onChange={(v, l) => up({ lift: v }, l)} />
-        <ColorWheel label="Gamma" value={g.gamma} range={0.4} masterRange={1} onChange={(v, l) => up({ gamma: v }, l)} />
-        <ColorWheel label="Gain" value={g.gain} range={0.5} masterRange={1} onChange={(v, l) => up({ gain: v }, l)} />
-        <ColorWheel label="Offset" value={g.offset} range={0.25} masterRange={0.5} onChange={(v, l) => up({ offset: v }, l)} />
+        {wheel('lift', 'Lift', 0.3, 0.5)}
+        {wheel('gamma', 'Gamma', 0.4, 1)}
+        {wheel('gain', 'Gain', 0.5, 1)}
+        {wheel('offset', 'Offset', 0.25, 0.5)}
       </div>
       <div className="primaries">
         <NodeStrip clip={c} node={ni} />
@@ -97,15 +111,16 @@ function GradePanel({ clip: c }: { clip: Clip }) {
           <span style={{ flex: 1 }} />
           <GradeActions clip={c} node={ni} />
         </div>
+        {tab === 'primaries' && k && <GradeKeyNav k={k} />}
         {tab === 'primaries' && (
           <div className="prim-grid">
-            <Slider label="Exposure" value={g.exposure} min={-4} max={4} step={0.01} def={0} format={(v) => `${v > 0 ? '+' : ''}${v.toFixed(2)} EV`} onChange={(v, l) => up({ exposure: v }, l)} />
-            <Slider label="Contrast" value={g.contrast} min={0} max={2} step={0.01} def={1} onChange={(v, l) => up({ contrast: v }, l)} />
+            <KSlider k={k} prop="c.exposure" label="Exposure" value={g.exposure} min={-4} max={4} step={0.01} def={0} format={(v) => `${v > 0 ? '+' : ''}${v.toFixed(2)} EV`} onChange={(v, l) => up({ exposure: v }, l)} />
+            <KSlider k={k} prop="c.contrast" label="Contrast" value={g.contrast} min={0} max={2} step={0.01} def={1} onChange={(v, l) => up({ contrast: v }, l)} />
             <Slider label="Pivot" value={g.pivot} min={0} max={1} step={0.005} def={0.435} onChange={(v, l) => up({ pivot: v }, l)} />
-            <Slider label="Saturation" value={g.saturation} min={0} max={2} step={0.01} def={1} format={(v) => `${Math.round(v * 100)}`} onChange={(v, l) => up({ saturation: v }, l)} />
-            <Slider label="Hue" value={g.hue} min={-180} max={180} step={0.5} def={0} unit="°" onChange={(v, l) => up({ hue: v }, l)} />
-            <Slider label="Temperature" value={g.temperature} min={-1} max={1} step={0.01} def={0} onChange={(v, l) => up({ temperature: v }, l)} />
-            <Slider label="Tint" value={g.tint} min={-1} max={1} step={0.01} def={0} onChange={(v, l) => up({ tint: v }, l)} />
+            <KSlider k={k} prop="c.saturation" label="Saturation" value={g.saturation} min={0} max={2} step={0.01} def={1} format={(v) => `${Math.round(v * 100)}`} onChange={(v, l) => up({ saturation: v }, l)} />
+            <KSlider k={k} prop="c.hue" label="Hue" value={g.hue} min={-180} max={180} step={0.5} def={0} unit="°" onChange={(v, l) => up({ hue: v }, l)} />
+            <KSlider k={k} prop="c.temperature" label="Temperature" value={g.temperature} min={-1} max={1} step={0.01} def={0} onChange={(v, l) => up({ temperature: v }, l)} />
+            <KSlider k={k} prop="c.tint" label="Tint" value={g.tint} min={-1} max={1} step={0.01} def={0} onChange={(v, l) => up({ tint: v }, l)} />
             <Slider label="Highlights" value={g.highlights} min={-1} max={1} step={0.01} def={0} onChange={(v, l) => up({ highlights: v }, l)} />
             <Slider label="Shadows" value={g.shadows} min={-1} max={1} step={0.01} def={0} onChange={(v, l) => up({ shadows: v }, l)} />
             <Slider label="Vignette" value={g.vignette} min={0} max={1} step={0.01} def={0} onChange={(v, l) => up({ vignette: v }, l)} />
@@ -208,7 +223,8 @@ function GradeActions({ clip: c, node: ni }: { clip: Clip; node: number }) {
         <option value="">Match to…</option>
         {matchable.map((x, i) => <option key={x.id} value={x.id}>{String(i + 1).padStart(2, '0')} {x.name}</option>)}
       </select>
-      <button className="small-btn" title={`Reset the grade of node ${ni + 1}`} onClick={() => setNode(defaultGrade())}>Reset</button>
+      <button className="small-btn" title={ni === 0 ? 'Reset node 1 (also removes its color keyframes)' : `Reset the grade of node ${ni + 1}`}
+        onClick={() => (ni === 0 ? s.updateClip(c.id, { color: defaultGrade(), keyframes: withoutGradeKeys(c.keyframes) }) : setNode(defaultGrade()))}>Reset</button>
     </div>
   );
 }
@@ -343,7 +359,7 @@ function wheelImage(size: number): ImageData {
   return img;
 }
 
-function ColorWheel({ label, value, range, masterRange, onChange }: { label: string; value: V4; range: number; masterRange: number; onChange: (v: V4, live: boolean) => void }) {
+function ColorWheel({ label, value, range, masterRange, onChange, keyCtl }: { label: string; value: V4; range: number; masterRange: number; onChange: (v: V4, live: boolean) => void; keyCtl?: React.ReactNode }) {
   const size = 150;
   const ref = useRef<HTMLCanvasElement>(null);
   const [r, g, b, master] = value;
@@ -393,7 +409,12 @@ function ColorWheel({ label, value, range, masterRange, onChange }: { label: str
         <span style={{ color: '#7bff9b' }}>{g.toFixed(2)}</span>
         <span style={{ color: '#7bb5ff' }}>{b.toFixed(2)}</span>
       </div>
-      <MasterWheel value={master} range={masterRange} onChange={(m, l) => onChange([r, g, b, m], l)} />
+      {keyCtl ? (
+        <div className="wheel-master-row">
+          <MasterWheel value={master} range={masterRange} onChange={(m, l) => onChange([r, g, b, m], l)} />
+          {keyCtl}
+        </div>
+      ) : <MasterWheel value={master} range={masterRange} onChange={(m, l) => onChange([r, g, b, m], l)} />}
     </div>
   );
 }
@@ -482,6 +503,101 @@ function WindowPanel({ g, up }: { g: ColorGrade; up: UpGrade }) {
         <Slider label="Rotation" value={w.angle} min={-180} max={180} step={0.5} def={0} unit="°" onChange={(v, l) => set({ angle: v }, l)} />
         <Slider label="Softness" value={w.soft} min={0} max={1} step={0.01} def={0.4} onChange={(v, l) => set({ soft: v }, l)} />
       </div>
+    </div>
+  );
+}
+
+// ---------- color keyframes (node 1) ----------
+// Same behaviour as the Inspector's KFSlider: ◆ toggles a key at the playhead;
+// once a param has keys, editing it sets/updates the key at the playhead.
+
+interface GradeKeyCtx {
+  clip: Clip;
+  /** node-1 grade with every animated param resolved at the playhead (what the viewer shows) */
+  disp: ColorGrade;
+  /** set a param: the keyframe at the playhead when animated, else the static value */
+  set: (prop: GradeKeyProp, v: number, live?: boolean) => void;
+  edit: (fn: (cl: Clip) => Clip, live?: boolean) => void;
+}
+
+/** Playhead position inside clip c (frame-snapped local time). */
+function playheadIn(c: Clip, playhead = useStore.getState().playhead) {
+  const lt = snapFrame(playhead - c.start, useStore.getState().project.fps);
+  return { lt, inside: lt >= -1e-6 && lt <= c.duration + 1e-6 };
+}
+
+function useGradeKeys(c: Clip, enabled: boolean): GradeKeyCtx | null {
+  const keyed = enabled && hasGradeKeys(c);
+  // only follow the playhead (re-render while playing) when something is animated
+  const playhead = useStore((s) => (keyed ? s.playhead : 0));
+  if (!enabled) return null;
+  const edit = (fn: (cl: Clip) => Clip, live?: boolean) =>
+    useStore.getState().liveCommit((p) => ({ ...p, clips: p.clips.map((x) => (x.id === c.id ? fn(x) : x)) }), live);
+  let disp = c.color;
+  if (keyed) {
+    const { lt } = playheadIn(c, playhead);
+    disp = resolveClip(c, c.start + Math.min(c.duration, Math.max(0, lt))).color;
+  }
+  const set = (prop: GradeKeyProp, v: number, live?: boolean) => {
+    if (!c.keyframes?.[prop]?.length) return edit((cl) => withBaseValue(cl, prop, v), live);
+    const { lt, inside } = playheadIn(c);
+    if (!inside) { if (!live) useStore.getState().toast('Move the playhead over this clip to change an animated value'); return; }
+    edit((cl) => setKeyframe(cl, prop, Math.max(0, lt), v), live);
+  };
+  return { clip: c, disp, set, edit };
+}
+
+/** ‹ ◆ › next to a grade param: previous key, toggle a key at the playhead, next key. */
+function GradeKeyButtons({ k, prop }: { k: GradeKeyCtx; prop: GradeKeyProp }) {
+  const c = k.clip;
+  const playhead = useStore((s) => s.playhead);
+  const kfs = c.keyframes?.[prop];
+  const has = !!kfs?.length;
+  const { lt, inside } = playheadIn(c, playhead);
+  const onKey = has && kfs!.some((x) => Math.abs(x.t - lt) < 1e-4);
+  const times = has ? propKeyTimes(c, [prop]) : [];
+  const prev = [...times].reverse().find((t) => t < playhead - 1e-4);
+  const next = times.find((t) => t > playhead + 1e-4);
+  const go = (t?: number) => t != null && useStore.setState({ playhead: t, playing: false });
+  const toggle = () => {
+    if (!inside) { useStore.getState().toast('Move the playhead over this clip to add a keyframe'); return; }
+    k.edit((cl) => (onKey ? removeKeyframe(cl, prop, lt) : setKeyframe(cl, prop, Math.max(0, lt), gradeKeyValue(k.disp, prop))));
+  };
+  return (
+    <span className={`gkf ${has ? 'has' : ''}`}>
+      <button className="kf-arrow" disabled={prev == null} tabIndex={has ? 0 : -1} title="Previous keyframe" onClick={() => go(prev)}>‹</button>
+      <button className={`kf-btn ${onKey ? 'on' : has ? 'has' : ''}`} title={onKey ? 'Remove keyframe' : 'Add keyframe at playhead (animate this value)'} onClick={toggle}>{onKey ? '◆' : '◇'}</button>
+      <button className="kf-arrow" disabled={next == null} tabIndex={has ? 0 : -1} title="Next keyframe" onClick={() => go(next)}>›</button>
+    </span>
+  );
+}
+
+/** Slider that, on node 1, shows the animated value and gets keyframe buttons. */
+function KSlider({ k, prop, ...rest }: React.ComponentProps<typeof Slider> & { k: GradeKeyCtx | null; prop: GradeKeyProp }) {
+  if (!k) return <Slider {...rest} />;
+  return (
+    <div className="kf-row gkf-row">
+      <Slider {...rest} value={gradeKeyValue(k.disp, prop)} onChange={(v, l) => k.set(prop, v, l)} />
+      <GradeKeyButtons k={k} prop={prop} />
+    </div>
+  );
+}
+
+/** Jump between / clear all color keyframes of the clip. */
+function GradeKeyNav({ k }: { k: GradeKeyCtx }) {
+  const c = k.clip;
+  const playhead = useStore((s) => s.playhead);
+  const times = propKeyTimes(c, GRADE_KEY_PROPS);
+  if (!times.length) return <div className="kf-nav gkf-nav">◇ next to a value = keyframe it at the playhead to animate the grade</div>;
+  const prev = [...times].reverse().find((t) => t < playhead - 1e-4);
+  const next = times.find((t) => t > playhead + 1e-4);
+  return (
+    <div className="kf-nav gkf-nav">
+      <span>Color keys</span>
+      <button className="small-btn" disabled={prev == null} onClick={() => prev != null && useStore.setState({ playhead: prev, playing: false })}>◀ key</button>
+      <button className="small-btn" disabled={next == null} onClick={() => next != null && useStore.setState({ playhead: next, playing: false })}>key ▶</button>
+      <span>{times.length} keyframe{times.length > 1 ? 's' : ''}</span>
+      <button className="small-btn" title="Remove every color keyframe of this clip (keeps the static grade)" onClick={() => k.edit((cl) => ({ ...cl, keyframes: withoutGradeKeys(cl.keyframes) }))}>Clear</button>
     </div>
   );
 }

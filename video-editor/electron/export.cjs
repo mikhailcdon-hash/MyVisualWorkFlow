@@ -61,6 +61,21 @@ function audioCodecArgs(s) {
   return ['-c:a', 'aac', '-b:a', `${s.audioBitrate || 320}k`];
 }
 
+const compFilter = (amt) => `acompressor=threshold=${Math.pow(10, (-10 - 30 * amt) / 20).toFixed(4)}:ratio=${(1 + 7 * amt).toFixed(2)}:attack=5:release=120:knee=3:makeup=${(1 + amt * 2).toFixed(2)}`;
+
+// Track channel-strip effects (Audio page mixer), applied after a track's clips
+// are mixed together. Returns [] when the track has no audible effect.
+function trackFxChain(fx) {
+  if (!fx) return [];
+  const chain = [];
+  if (fx.hpf) chain.push('highpass=f=80');
+  if (Math.abs(fx.eqLow || 0) > 0.05) chain.push(`bass=g=${fx.eqLow.toFixed(2)}:f=120`);
+  if (Math.abs(fx.eqMid || 0) > 0.05) chain.push(`equalizer=f=1000:t=q:w=0.9:g=${fx.eqMid.toFixed(2)}`);
+  if (Math.abs(fx.eqHigh || 0) > 0.05) chain.push(`treble=g=${fx.eqHigh.toFixed(2)}:f=6000`);
+  if ((fx.comp || 0) > 0) chain.push(compFilter(fx.comp));
+  return chain;
+}
+
 function buildArgs(s) {
   const audioOnly = isAudioOnly(s);
   const args = ['-y', '-v', 'error', '-stats'];
@@ -71,7 +86,7 @@ function buildArgs(s) {
   for (const f of files) args.push('-i', f);
 
   const filters = audioOnly ? [] : [`[0:v]vflip,format=${s.codec === 'prores' ? 'yuv422p10le' : 'yuv420p'}[vout]`];
-  const labels = [];
+  const clipLabels = [];
   clips.forEach((c, i) => {
     const idx = files.indexOf(c.file) + (audioOnly ? 0 : 1);
     const speed = c.speed || 1;
@@ -89,7 +104,7 @@ function buildArgs(s) {
       if (Math.abs(fx.low) > 0.05) chain.push(`bass=g=${fx.low.toFixed(2)}:f=120`);
       if (Math.abs(fx.mid) > 0.05) chain.push(`equalizer=f=1000:t=q:w=0.9:g=${fx.mid.toFixed(2)}`);
       if (Math.abs(fx.high) > 0.05) chain.push(`treble=g=${fx.high.toFixed(2)}:f=6000`);
-      if (fx.comp > 0) chain.push(`acompressor=threshold=${Math.pow(10, (-10 - 30 * fx.comp) / 20).toFixed(4)}:ratio=${(1 + 7 * fx.comp).toFixed(2)}:attack=5:release=120:knee=3:makeup=${(1 + fx.comp * 2).toFixed(2)}`);
+      if (fx.comp > 0) chain.push(compFilter(fx.comp));
     }
     if (c.volumeKeys && c.volumeKeys.length) chain.push(`volume='${keyExpr(c.volumeKeys)}':eval=frame`);
     if (c.pan && Math.abs(c.pan) > 0.01) {
@@ -102,8 +117,27 @@ function buildArgs(s) {
     const delay = Math.max(0, Math.round(c.start * 1000));
     chain.push(`adelay=${delay}:all=1`);
     filters.push(`[${idx}:a]${chain.join(',')}[a${i}]`);
-    labels.push(`[a${i}]`);
+    clipLabels.push(`[a${i}]`);
   });
+  // Clips on a track with channel-strip effects are summed per track first,
+  // then run through that track's chain. Clips on tracks without effects go
+  // straight to the master mix, so the graph is unchanged when no track has fx.
+  const labels = [];
+  const groups = new Map(); // trackId -> { chain, labels }
+  clips.forEach((c, i) => {
+    const chain = c.trackId ? trackFxChain(s.trackFx && s.trackFx[c.trackId]) : [];
+    if (!chain.length) { labels.push(clipLabels[i]); return; }
+    let g = groups.get(c.trackId);
+    if (!g) { g = { chain, labels: [] }; groups.set(c.trackId, g); }
+    g.labels.push(clipLabels[i]);
+  });
+  let ti = 0;
+  for (const g of groups.values()) {
+    const sum = g.labels.length > 1 ? `amix=inputs=${g.labels.length}:normalize=0:dropout_transition=0,` : '';
+    filters.push(`${g.labels.join('')}${sum}${g.chain.join(',')}[t${ti}]`);
+    labels.push(`[t${ti}]`);
+    ti++;
+  }
   const total = s.duration.toFixed(4);
   if (labels.length) {
     filters.push(`${labels.join('')}amix=inputs=${labels.length}:normalize=0:dropout_transition=0,volume=${(s.masterVolume ?? 1).toFixed(4)},${s.loudness ? `loudnorm=I=${Number(s.loudness)}:TP=-1.5:LRA=11,aresample=48000` : 'alimiter=limit=0.98'},apad,atrim=0:${total}[aout]`);
@@ -161,4 +195,4 @@ function cancel() {
   job = null;
 }
 
-module.exports = { start, frame, finish, cancel, buildArgs, isAudioOnly };
+module.exports = { start, frame, finish, cancel, buildArgs, isAudioOnly, trackFxChain };
