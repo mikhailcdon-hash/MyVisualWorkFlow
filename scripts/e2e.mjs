@@ -10,7 +10,7 @@ const outDir = path.resolve(process.argv[3] || 'test-output');
 fs.mkdirSync(outDir, { recursive: true });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-const app = await electron.launch({ args: ['--no-sandbox', '.'], cwd: process.cwd(), env: { ...process.env, MYVIDEO_TEST: '1' } });
+const app = await electron.launch({ args: ['--no-sandbox', ...(process.env.E2E_USERDATA ? [`--user-data-dir=${process.env.E2E_USERDATA}`] : []), '.'], cwd: process.cwd(), env: { ...process.env, MYVIDEO_TEST: '1' } });
 const page = await app.firstWindow();
 const errors = [];
 page.on('console', (m) => { if (m.type() === 'error' || m.text().includes('[MyVideo]')) errors.push(m.text()); });
@@ -105,6 +105,12 @@ await page.locator('.still').first().click();
 const galB = await page.evaluate((id) => window.__myvideo.useStore.getState().project.clips.find((c) => c.id === id).color.exposure, gal.bId);
 console.log('gallery', JSON.stringify(gal), 'clipB exposure after apply', galB);
 await page.evaluate(() => { const s = window.__myvideo.useStore.getState(); s.undo(); window.__myvideo.useStore.setState({ compareSplit: null }); });
+// auto color + shot match (real clicks)
+await page.getByRole('button', { name: 'Auto', exact: true }).click();
+await page.waitForFunction(() => { const s = window.__myvideo.useStore.getState(); const c = s.project.clips.find((x) => x.id === s.selection[0]); return c && c.color.lift.some((v) => v !== 0); }, null, { timeout: 20000 }).catch(() => {});
+const auto = await page.evaluate(() => { const s = window.__myvideo.useStore.getState(); const c = s.project.clips.find((x) => x.id === s.selection[0]); return { name: c.name, lift: c.color.lift.map((v) => +v.toFixed(3)), gain: c.color.gain.map((v) => +v.toFixed(3)) }; });
+console.log('auto color', JSON.stringify(auto));
+await page.evaluate(() => window.__myvideo.useStore.getState().undo());
 await page.evaluate(() => window.__myvideo.useStore.getState().set({ page: 'edit' }));
 await sleep(500);
 await shot('07-edit-handles');

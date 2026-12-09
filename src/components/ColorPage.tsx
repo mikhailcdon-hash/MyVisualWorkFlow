@@ -12,6 +12,7 @@ import Scopes from './Scopes';
 import Timeline from './Timeline';
 import { Section, Slider } from './ui';
 import CurvesEditor from './CurvesEditor';
+import { autoBalanceGrade, clipStats, matchGrade } from '../colorMatch';
 
 let gradeClipboard: ColorGrade | null = null;
 
@@ -118,6 +119,10 @@ function GradePanel({ clip: c }: { clip: Clip }) {
 function GradeActions({ clip: c }: { clip: Clip }) {
   const s = useStore.getState();
   const [, force] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const p = useStore((st) => st.project);
+  const vt = new Set(p.tracks.filter((t) => t.kind === 'video').map((t) => t.id));
+  const matchable = p.clips.filter((x) => vt.has(x.trackId) && x.kind === 'media' && x.id !== c.id).sort((a, b) => a.start - b.start);
   return (
     <div className="grade-actions">
       <button className={`small-btn ${c.color.bypass ? 'active' : ''}`} title="Bypass grade (compare before/after)" onClick={() => s.updateGrade(c.id, { bypass: !c.color.bypass })}>Bypass</button>
@@ -128,6 +133,25 @@ function GradeActions({ clip: c }: { clip: Clip }) {
         s.updateClips(s.project.clips.filter((x) => vt.has(x.trackId) && x.kind === 'media').map((x) => x.id), () => ({ color: { ...c.color } }));
         s.toast('Grade applied to all video clips', 'success');
       }}>Apply to all</button>
+      <button className="small-btn" title="Auto color: set black/white points per channel and neutralize the midtones" disabled={busy} onClick={async () => {
+        setBusy(true);
+        try {
+          const st = await clipStats(s.project, c, useStore.getState().playhead);
+          if (st) { useStore.getState().updateGrade(c.id, autoBalanceGrade(st, c.color)); s.toast('Auto color applied', 'success'); }
+        } catch (e: any) { s.toast(`Auto color failed: ${e.message || e}`, 'error'); } finally { setBusy(false); }
+      }}>Auto</button>
+      <select className="match-select" value="" disabled={busy} title="Shot match: make this clip look like another clip" onChange={async (e) => {
+        const ref = s.project.clips.find((x) => x.id === e.target.value);
+        if (!ref) return;
+        setBusy(true);
+        try {
+          const [a, b] = await Promise.all([clipStats(s.project, c), clipStats(s.project, ref)]);
+          if (a && b) { useStore.getState().updateGrade(c.id, matchGrade(a, b, ref.color)); s.toast(`Matched to ${ref.name}`, 'success'); }
+        } catch (err: any) { s.toast(`Shot match failed: ${err.message || err}`, 'error'); } finally { setBusy(false); }
+      }}>
+        <option value="">Match to…</option>
+        {matchable.map((x, i) => <option key={x.id} value={x.id}>{String(i + 1).padStart(2, '0')} {x.name}</option>)}
+      </select>
       <button className="small-btn" title="Reset grade" onClick={() => s.updateGrade(c.id, defaultGrade())}>Reset</button>
     </div>
   );

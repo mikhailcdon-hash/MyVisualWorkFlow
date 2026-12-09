@@ -139,3 +139,40 @@ describe('describeChange', () => {
     expect(describeChange(p1, p)).toBe('Delete A');
   });
 });
+
+import { autoBalanceGrade, matchGrade, statsFromPixels } from '../src/colorMath';
+import { defaultGrade } from '../src/model';
+// CPU copy of the shader's first stages (exposure/temp/tint/offset, lift/gain, gamma)
+function applyGrade(g: any, rgb: number[]) {
+  const k = [1 + 0.25 * g.temperature + 0.05 * g.tint, 1 - 0.15 * g.tint, 1 - 0.25 * g.temperature + 0.05 * g.tint];
+  return rgb.map((v, c) => {
+    let x = v * Math.pow(2, g.exposure) * k[c] + g.offset[c] + g.offset[3];
+    const gain = Math.max(0, 1 + g.gain[c] + g.gain[3]), lift = g.lift[c] + g.lift[3];
+    x = x * gain + lift * (1 - x);
+    return Math.sign(x) * Math.pow(Math.abs(x), Math.pow(2, -(g.gamma[c] + g.gamma[3]) * 1.2));
+  });
+}
+function pixels(fn: (i: number) => number[]) {
+  const n = 4000, d = new Uint8ClampedArray(n * 4);
+  for (let i = 0; i < n; i++) { const [r, g, b] = fn(i / (n - 1)); d[i * 4] = r * 255; d[i * 4 + 1] = g * 255; d[i * 4 + 2] = b * 255; d[i * 4 + 3] = 255; }
+  return d;
+}
+describe('auto color', () => {
+  it('removes a color cast from a grey ramp', () => {
+    const st = statsFromPixels(pixels((x) => [0.1 + x * 0.7, 0.05 + x * 0.8, 0.15 + x * 0.5])); // warm-ish, low contrast
+    const g = autoBalanceGrade(st, defaultGrade());
+    const mid = applyGrade(g, [0.1 + 0.5 * 0.7, 0.05 + 0.5 * 0.8, 0.15 + 0.5 * 0.5]);
+    expect(Math.max(...mid) - Math.min(...mid)).toBeLessThan(0.06);
+    const white = applyGrade(g, [0.8, 0.85, 0.65]);
+    white.forEach((v) => expect(v).toBeGreaterThan(0.93));
+  });
+  it('shot match maps target statistics onto the reference', () => {
+    const ref = (x: number) => [0.1 + 0.8 * x, 0.1 + 0.8 * x, 0.1 + 0.8 * x];
+    const tgt = (x: number) => [0.3 + 0.4 * x, 0.25 + 0.4 * x, 0.2 + 0.4 * x];
+    const g = matchGrade(statsFromPixels(pixels(tgt)), statsFromPixels(pixels(ref)), defaultGrade());
+    for (const x of [0.2, 0.5, 0.8]) {
+      const out = applyGrade(g, tgt(x));
+      ref(x).forEach((v, c) => expect(Math.abs(out[c] - v)).toBeLessThan(0.03));
+    }
+  });
+});
