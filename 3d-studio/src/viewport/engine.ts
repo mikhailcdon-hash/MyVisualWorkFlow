@@ -12,6 +12,7 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import { useApp, AppState, EditSel, emptyEditSel, DocDraft as DocDraftCls } from '../core/store';
 import { Doc, SceneObject, Material, descendants } from '../core/doc';
+import { wallThickness, thicknessColor } from '../core/analysis';
 import { MeshData, triangulate, buildEdges, edgeKey, edgeFromKey, vget, transformMesh, bounds, faceCenter } from '../core/mesh';
 import { evaluated, evaluatedWorld } from '../core/evaluate';
 import { localMatrix, setWorld, worldMatrix } from '../core/xform';
@@ -285,6 +286,7 @@ export class Engine {
     }
     if (!prev || prev.measure !== s.measure) this.syncMeasure(s);
     if (!prev || prev.section !== s.section) this.syncSection(s);
+    if (!prev || prev.thickView !== s.thickView || (s.thickView && prev.doc !== s.doc)) this.syncHeat(s);
     if (!prev || prev.workplane !== s.workplane) {
       this.grid.matrix.copy(this.wpMatrix(s)).multiply(new THREE.Matrix4().makeScale(20000, 20000, 1));
       this.grid.matrixWorldNeedsUpdate = true;
@@ -330,6 +332,47 @@ export class Engine {
     return local.applyMatrix4(m);
   }
 
+  // ------------------------------------------------------------ wall-thickness heat map
+  private heat = new THREE.Group();
+  private heatCache = new Map<string, { src: MeshData; min: number; mesh: THREE.Mesh }>();
+
+  private syncHeat(s: AppState) {
+    if (!this.heat.parent) this.scene.add(this.heat);
+    const on = s.thickView;
+    const keep = new Set<string>();
+    if (on) {
+      for (const id of Object.keys(s.doc.objects)) {
+        const o = s.doc.objects[id];
+        if (o.kind !== 'mesh' || !o.mesh || o.hole || !isVisibleObj(s.doc, id)) continue;
+        const src = evaluatedWorld(s.doc, id);
+        keep.add(id);
+        const c = this.heatCache.get(id);
+        if (c && c.src === src && c.min === on) continue;
+        if (c) { this.heat.remove(c.mesh); c.mesh.geometry.dispose(); }
+        const th = wallThickness(src);
+        if (!th) continue;
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.BufferAttribute(th.positions, 3));
+        g.setAttribute('normal', new THREE.BufferAttribute(th.normals, 3));
+        const col = new Float32Array(th.positions.length);
+        const tmp = new THREE.Color();
+        for (let i = 0; i < th.perTri.length; i++) {
+          thicknessColor(th.perTri[i], on, tmp);
+          for (let k = 0; k < 3; k++) { col[i * 9 + k * 3] = tmp.r; col[i * 9 + k * 3 + 1] = tmp.g; col[i * 9 + k * 3 + 2] = tmp.b; }
+        }
+        g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+        const mesh = new THREE.Mesh(g, this.heatMat);
+        mesh.raycast = () => {};
+        mesh.renderOrder = 1;
+        this.heat.add(mesh);
+        this.heatCache.set(id, { src, min: on, mesh });
+      }
+    }
+    for (const [id, c] of this.heatCache) if (!keep.has(id)) { this.heat.remove(c.mesh); c.mesh.geometry.dispose(); this.heatCache.delete(id); }
+    this.invalidate();
+  }
+  private heatMat = new THREE.MeshLambertMaterial({ vertexColors: true, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+
   // ------------------------------------------------------------ section view
   /** cutting plane for the section view (shared by every model material) */
   readonly clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
@@ -347,7 +390,7 @@ export class Engine {
     }
     if (on !== this.clipOn) {
       this.clipOn = on;
-      const all = [...this.materials.values(), ...this.capMats.values()];
+      const all = [...this.materials.values(), ...this.capMats.values(), this.heatMat];
       for (const m of all) { m.clippingPlanes = on ? [this.clipPlane] : null; m.needsUpdate = true; }
       if (this.lastState) this.syncScene(this.lastState);
     }
@@ -494,6 +537,7 @@ export class Engine {
             e.obj.add(e.outline);
           }
           const lm = e.outline.material as THREE.LineBasicMaterial;
+          if ((lm.clippingPlanes?.length ?? 0) !== (this.clipOn ? 1 : 0)) { lm.clippingPlanes = this.clipOn ? [this.clipPlane] : null; lm.needsUpdate = true; }
           lm.color.copy(isSel ? (s.active === id ? ACTIVE_COLOR : SELECT_COLOR) : isHover ? new THREE.Color('#9cc2ff') : new THREE.Color('#aab4c2'));
           lm.opacity = isSel ? 1 : isHover ? 0.8 : 0.5;
           e.outline.visible = true;
@@ -1899,3 +1943,10 @@ export function exitEditMode() {
 }
 
 export { bounds };
+
+/** visible in the document: the object and all its parents are shown */
+function isVisibleObj(doc: Doc, id: string): boolean {
+  let o = doc.objects[id];
+  while (o) { if (!o.visible) return false; o = o.parent ? doc.objects[o.parent] : (undefined as any); }
+  return true;
+}

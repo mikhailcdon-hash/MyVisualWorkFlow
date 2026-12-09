@@ -77,6 +77,8 @@ export interface AppState {
   /** section view: cut the models with a plane to look inside */
   section: { axis: 'x' | 'y' | 'z'; pos: number; flip: boolean } | null;
   workplane: Workplane | null;
+  /** wall-thickness heat map: minimum printable wall in mm, or null when off */
+  thickView: number | null;
   rightTab: 'object' | 'modifiers' | 'material' | 'scene';
   brush: import('../viewport/sculpt').BrushSettings;
   libraryOpen: boolean;
@@ -153,6 +155,7 @@ export const useApp = create<AppState>((set, get) => ({
   timelineOpen: true,
   section: null,
   workplane: null,
+  thickView: null,
 
   commit: (label, doc, extra) => {
     const s = get();

@@ -128,6 +128,8 @@ ipcMain.on('set-title', (_e, t) => { if (win) win.setTitle(t); });
 ipcMain.on('confirm-close', () => { if (win) { win.__forceClose = true; win.close(); } });
 
 app.whenReady().then(() => {
+  // show the Facet icon in the Dock while running from source (packaged apps use the .icns)
+  try { if (process.platform === 'darwin' && !app.isPackaged && app.dock) app.dock.setIcon(path.join(__dirname, '..', 'build', 'icon.png')); } catch {}
   buildMenu();
   createWindow();
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });

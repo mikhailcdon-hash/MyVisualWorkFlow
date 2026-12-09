@@ -73,12 +73,14 @@ function PrintCheckDialog() {
   const report = useMemo(() => printCheck(doc, selected.length ? selected : null), [doc, selected]);
   const ok = (b: boolean) => b ? <span className="ok"><Icon.check /></span> : <span className="bad"><Icon.warn /></span>;
   const fixable = report.some((r) => !r.watertight || r.inverted);
+  const thickView = useApp((s) => s.thickView);
+  const [minWall, setMinWall] = useState(thickView ?? 0.8);
   return (
     <Modal title="Print check" wide>
       {!report.length && <div className="empty">No solid meshes to check.</div>}
       {report.length > 0 && (
         <table className="report">
-          <thead><tr><th>Object</th><th>Watertight</th><th>Faces out</th><th>On plate</th><th>Fits bed</th><th>Size (mm)</th><th>Volume</th><th>PLA (100%)</th></tr></thead>
+          <thead><tr><th>Object</th><th>Watertight</th><th>Faces out</th><th>On plate</th><th>Fits bed</th><th>Thinnest wall</th><th>Size (mm)</th><th>Volume</th><th>PLA (100%)</th></tr></thead>
           <tbody>
             {report.map((r, i) => (
               <tr key={i}>
@@ -87,6 +89,7 @@ function PrintCheckDialog() {
                 <td>{ok(!r.inverted)}</td>
                 <td>{ok(!r.floating && !r.belowPlate)} {r.floating && <small>floating</small>}{r.belowPlate && <small>below plate</small>}</td>
                 <td>{ok(r.fitsBed)}</td>
+                <td>{r.thinnest == null ? <small>–</small> : isFinite(r.thinnest) ? <>{ok(r.thinnest >= minWall)} {r.thinnest.toFixed(2)} mm</> : <small>–</small>}</td>
                 <td>{r.size.map((x) => x.toFixed(1)).join(' × ')}</td>
                 <td>{(r.volume / 1000).toFixed(2)} cm³</td>
                 <td>{r.weightPLA.toFixed(1)} g</td>
@@ -95,6 +98,13 @@ function PrintCheckDialog() {
           </tbody>
         </table>
       )}
+      <div className="thick-row">
+        <span>Thinnest printable wall</span>
+        <input type="number" min={0.1} max={10} step={0.1} value={minWall} onChange={(e) => { const v = Math.max(0.1, +e.target.value || 0.8); setMinWall(v); if (thickView) useApp.getState().set({ thickView: v }); }} style={{ width: 64 }} /> mm
+        <small className="muted">about 2× your nozzle (0.4 mm nozzle → 0.8 mm)</small>
+        <span className="spacer" />
+        <button onClick={() => useApp.getState().set({ thickView: thickView ? null : minWall, dialog: null })}>{thickView ? 'Hide thickness map' : 'Show thickness map'}</button>
+      </div>
       <div className="hint">
         <b>Watertight</b> means the surface is fully closed (slicers need this). <b>Faces out</b> means normals point outward.
         Weight is for a solid print; with typical 15–20% infill expect roughly a third to a half of it.

@@ -47,3 +47,14 @@ describe('hollow for printing', () => {
     expect(out.doc).toBe(doc);
   });
 });
+
+import { wallThickness } from '../src/core/analysis';
+describe('wall thickness', () => {
+  it('a solid 20 mm box is 20 mm thick; hollowed with 2 mm walls its thinnest wall is 2 mm', () => {
+    const r = addPrimitive.apply(emptyDoc(), { kind: 'box', at: [0, 0, 0] })!;
+    const id = Object.keys(r.doc.objects)[0];
+    expect(wallThickness(r.doc.objects[id].mesh!)!.min).toBeCloseTo(20, 3);
+    const h = hollow.apply(r.doc, { thickness: 2, drain: 0 }, { selected: [id] } as any)!;
+    expect(wallThickness(h.doc.objects[id].mesh!)!.min).toBeCloseTo(2, 3);
+  });
+});

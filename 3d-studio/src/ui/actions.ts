@@ -200,7 +200,7 @@ export function hideSelected(unhideAll = false) {
 /** Print-readiness report for the selected objects (or everything). */
 export interface PrintReport {
   name: string; watertight: boolean; openEdges: number; nonManifold: number; volume: number; area: number;
-  size: [number, number, number]; fitsBed: boolean; belowPlate: boolean; floating: boolean; inverted: boolean; weightPLA: number;
+  size: [number, number, number]; fitsBed: boolean; belowPlate: boolean; floating: boolean; inverted: boolean; weightPLA: number; thinnest: number | null;
 }
 
 export function printCheck(doc: Doc, ids: string[] | null): PrintReport[] {
@@ -228,11 +228,13 @@ export function printCheck(doc: Doc, ids: string[] | null): PrintReport[] {
       floating: b.min[2] > 0.01,
       inverted: vol < 0,
       weightPLA: (Math.abs(vol) / 1000) * 1.24,
+      thinnest: open === 0 ? (wallThickness(m)?.min ?? null) : null,
     };
   });
 }
 
 import * as meshMod from '../core/mesh';
+import { wallThickness } from '../core/analysis';
 export { emptyEditSel };
 
 // ------------------------------------------------------------ copy / paste and "My parts"

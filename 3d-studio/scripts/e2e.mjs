@@ -314,6 +314,22 @@ try {
   await shot('09c-workplane');
   await S(() => window.__facet.store.getState().set({ workplane: null }));
 
+  // wall thickness: a hollow box with 1 mm walls is flagged as too thin for a 1.5 mm minimum
+  const thin = await S(() => {
+    const { store, ops, engine: e, actions } = window.__facet;
+    store.getState().runOp(ops.addPrimitive, { kind: 'box', at: [200, -200, 0], params: { w: 30, d: 30, h: 30 } });
+    store.getState().runOp(ops.hollow, { thickness: 1, drain: 0 });
+    e.frameSelection();
+    const r = actions.printCheck(store.getState().doc, store.getState().selected);
+    store.getState().set({ thickView: 1.5, section: { axis: 'y', pos: -200, flip: true } });
+    return r[0].thinnest;
+  });
+  check(Math.abs(thin - 1) < 0.01, `print check measures the thinnest wall (${thin})`);
+  await page.waitForTimeout(400);
+  check(await page.isVisible('.heat-legend'), 'thickness map legend shows');
+  await shot('09d-thickness');
+  await S(() => window.__facet.store.getState().set({ thickView: null, section: null }));
+
   // export / print check dialogs
   await S(() => window.__facet.store.getState().set({ dialog: 'printCheck' }));
   await shot('10-printcheck');

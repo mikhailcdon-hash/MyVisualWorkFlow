@@ -5,7 +5,7 @@ import { Engine } from '../viewport/engine';
 import { useApp } from '../core/store';
 import { TopBar } from './TopBar';
 import { Timeline } from './Timeline';
-import { Toolbar, Library, Outliner, AdjustPanel, NavWidget, StatusBar, SculptBar, SectionBar } from './Panels';
+import { Toolbar, Library, Outliner, AdjustPanel, NavWidget, StatusBar, SculptBar, SectionBar, HeatLegend } from './Panels';
 import { Properties } from './Properties';
 import { Dialogs } from './Dialogs';
 import { handleKey } from './shortcuts';
@@ -19,8 +19,8 @@ export function App() {
   useEffect(() => {
     const engine = new Engine(vpRef.current!);
     A.setEngine(engine);
-    import('../io/formats').then((formats) => { (window as any).__facet = { engine, store: useApp, formats, ops: Ops }; });
-    (window as any).__facet = { engine, store: useApp, ops: Ops };
+    import('../io/formats').then((formats) => { (window as any).__facet = { engine, store: useApp, formats, ops: Ops, actions: A }; });
+    (window as any).__facet = { engine, store: useApp, ops: Ops, actions: A };
     seedWelcomeScene();
     window.addEventListener('keydown', handleKey);
     // files dropped onto the window are imported
@@ -83,6 +83,7 @@ export function App() {
           <AdjustPanel />
           <SculptBar />
           <SectionBar />
+          <HeatLegend />
         </div>
         <div className="right">
           <Outliner />

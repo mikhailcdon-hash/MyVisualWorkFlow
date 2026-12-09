@@ -164,6 +164,21 @@ export function SectionBar() {
   );
 }
 
+export function HeatLegend() {
+  const t = useApp((s) => s.thickView);
+  if (!t) return null;
+  return (
+    <div className="heat-legend">
+      <b>Wall thickness</b>
+      <span><i style={{ background: '#e5484d' }} />under {t} mm (too thin)</span>
+      <span><i style={{ background: '#f5c542' }} />{t}–{+(t * 3).toFixed(2)} mm</span>
+      <span><i style={{ background: '#46b37a' }} />thick enough</span>
+      <button onClick={() => useApp.getState().set({ dialog: 'printCheck' })}>Settings</button>
+      <button onClick={() => useApp.getState().set({ thickView: null })}>Done</button>
+    </div>
+  );
+}
+
 export function armLoopCut() {
   if (!engine) return;
   const s = useApp.getState();

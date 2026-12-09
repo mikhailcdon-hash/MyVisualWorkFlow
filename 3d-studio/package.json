@@ -28,7 +28,12 @@
       "category": "public.app-category.graphics-design",
       "target": [
         "dmg"
-      ]
+      ],
+      "icon": "build/icon.png"
+    },
+    "directories": {
+      "buildResources": "build",
+      "output": "release"
     }
   },
   "dependencies": {

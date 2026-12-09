@@ -34,7 +34,7 @@ You need **Node.js** once (it's the engine that runs the app's tools).
    ```
    A window called **Facet Studio** opens.
 
-**Want a real Mac app you can put in Applications?** Run `npm run dist`. When it finishes, open the
+**Want a real Mac app you can put in Applications?** Run `npm run dist` (it has its own icon). When it finishes, open the
 `release` folder and double-click the `.dmg`. (macOS may say the app is from an unidentified
 developer the first time: right-click the app › **Open** › **Open**.)
 
@@ -62,14 +62,14 @@ developer the first time: right-click the app › **Open** › **Open**.)
 | Undo | **⌘Z** (redo: **⇧⌘Z**). The full history is in **Scene › History** |
 | See it nicely | Shading buttons at the top: Wireframe, Solid, Material, **Rendered** (soft shadows and reflections) |
 | Look inside | **View › Section view** (**⌥X**) cuts everything open along X, Y or Z; drag the slider to move the cut |
-| 3D print | **File › Print check** (closed surface, size vs. your printer bed, weight), then **Export** STL or 3MF |
+| 3D print | **File › Print check** (closed surface, size vs. your printer bed, weight, thinnest wall), then **Export** STL or 3MF. **Show thickness map** colours walls that are too thin red |
 | Sculpt | Select a shape, click **Sculpt** at the top. Paint on it with the brushes at the bottom (**1–7** switch brush, **[ ]** brush size, **X** mirror). **Add detail** makes strokes smoother |
 | 3D text | Click **Text** in the Shapes panel, then type your words on the right |
 | Animate | Select a shape, press **K** (key) at frame 0. Click further along the timeline at the bottom, move the shape — a new key is made for you. Press **Space** to play |
 | Make a video | Click **● Video** on the timeline: record the animation, or a turntable that spins the camera around your model |
 | All shortcuts | **⌘/** |
 
-## What's inside (v0.6)
+## What's inside (v0.7)
 
 - **Viewport:** orbit/pan/zoom-to-cursor, single or four-view layout (Top/Front/Right/Perspective),
   perspective/orthographic, smart grid, print-bed outline, X-ray, size label, measuring tool.
@@ -89,7 +89,8 @@ developer the first time: right-click the app › **Open** › **Open**.)
 - **Files:** save/open projects (`.facet`), import STL/OBJ/GLB/glTF/3MF/PLY, export
   STL/OBJ/GLB/3MF/PLY. Drag files onto the window to import.
 - **Print check:** watertight test, inside-out faces, floating/below-plate, fits-bed, volume and
-  PLA weight, one-click repair.
+  PLA weight, thinnest wall, one-click repair, and a **wall-thickness heat map** (red = too thin to
+  print, yellow = borderline, green = fine).
 - **Sculpting:** Draw, Inflate, Smooth, Grab, Flatten, Pinch and Crease brushes with radius,
   strength, mirror-X and "Add detail" (subdivide for finer strokes). Each stroke is one undo step.
 - **3D text:** any installed font, bold/italic, size, depth, letter spacing; stays editable and
@@ -120,7 +121,8 @@ SVG import, hollow for printing, section view, My parts library, copy/paste, mov
 Next up (roughly in order):
 
 1. Animation curves editor, camera animation, rendering image sequences
-3. Wall-thickness heat map in Print check
+2. Proportional (soft) editing and a knife tool in Edit mode
+3. Image textures on materials
 4. WebGPU path-traced final renders
 
 ## Decisions I made (and why)
