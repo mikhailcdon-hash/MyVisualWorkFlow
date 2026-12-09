@@ -102,3 +102,11 @@ describe('keyframes', () => {
     expect(resolveClip(r, 3).transform.x).toBeCloseTo(before, 0);
   });
 });
+
+import { parseSrt } from '../src/srt';
+describe('srt', () => {
+  it('parses blocks', () => {
+    const s = parseSrt('1\n00:00:01,000 --> 00:00:02,500\nHello <i>there</i>\n\n2\n00:01:00,000 --> 00:01:01,000\nLine A\nLine B\n');
+    expect(s).toEqual([{ start: 1, end: 2.5, text: 'Hello there' }, { start: 60, end: 61, text: 'Line A\nLine B' }]);
+  });
+});

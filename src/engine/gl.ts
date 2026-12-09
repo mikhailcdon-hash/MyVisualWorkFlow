@@ -8,6 +8,7 @@
 // The same engine renders preview frames and export frames, so exports match.
 import type { BlendMode, ColorGrade, Transform } from '../types';
 import { getLut, type Lut3D } from './lut';
+import { bakeCurves, isIdentity } from './curves';
 
 export type LayerSource =
   | { kind: 'element'; el: TexImageSource; w: number; h: number }
@@ -47,6 +48,9 @@ in vec2 v_uv; in vec2 v_out;
 out vec4 o;
 uniform sampler2D u_tex;
 uniform sampler3D u_lut;
+uniform sampler2D u_curve;
+uniform float u_hasCurve, u_blur, u_sharpen, u_grain, u_seed;
+uniform vec2 u_texel;
 uniform float u_hasLut, u_lutMix, u_lutSize;
 uniform vec4 u_lift, u_gamma, u_gain, u_offset;
 uniform float u_exposure, u_contrast, u_pivot, u_sat, u_temp, u_tint, u_hue, u_high, u_shad, u_vig, u_bypass;
@@ -87,6 +91,11 @@ vec3 grade(vec3 c){
   c = mix(vec3(l), c, u_sat);
   if (abs(u_hue) > 0.01) c = hueRotate(c, u_hue);
   c = clamp(c, 0.0, 1.0);
+  if (u_hasCurve > 0.5) {
+    c = vec3(texture(u_curve, vec2(c.r * 255.0 / 256.0 + 0.5 / 256.0, 0.5)).r,
+             texture(u_curve, vec2(c.g * 255.0 / 256.0 + 0.5 / 256.0, 0.5)).g,
+             texture(u_curve, vec2(c.b * 255.0 / 256.0 + 0.5 / 256.0, 0.5)).b);
+  }
   if (u_hasLut > 0.5) {
     vec3 uvw = c * ((u_lutSize - 1.0) / u_lutSize) + 0.5 / u_lutSize;
     c = mix(c, texture(u_lut, uvw).rgb, u_lutMix);
@@ -108,8 +117,30 @@ void main(){
   vec2 uv = v_uv;
   if (u_flipY > 0.5) uv.y = 1.0 - uv.y;
   vec4 t = texture(u_tex, uv);
+  if (u_blur > 0.01) {
+    // 16-tap golden-angle disc blur
+    vec4 acc = t; float wsum = 1.0;
+    for (int i = 1; i < 17; i++) {
+      float fi = float(i);
+      float r = sqrt(fi / 16.0) * u_blur;
+      float a = fi * 2.39996;
+      acc += texture(u_tex, uv + vec2(cos(a), sin(a)) * r * u_texel);
+      wsum += 1.0;
+    }
+    t = acc / wsum;
+  }
+  if (u_sharpen > 0.01) {
+    vec4 n = texture(u_tex, uv + vec2(u_texel.x, 0.0)) + texture(u_tex, uv - vec2(u_texel.x, 0.0))
+           + texture(u_tex, uv + vec2(0.0, u_texel.y)) + texture(u_tex, uv - vec2(0.0, u_texel.y));
+    t.rgb = clamp(t.rgb + u_sharpen * (t.rgb - n.rgb * 0.25), 0.0, t.a);
+  }
   vec3 c = t.a > 0.0 ? t.rgb / t.a : vec3(0.0);
   c = grade(c);
+  if (u_grain > 0.0) {
+    float n = fract(sin(dot(v_out * u_res + u_seed, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
+    float l = dot(c, W709);
+    c += n * u_grain * 0.18 * (1.0 - abs(l - 0.5));
+  }
   c = mix(c, u_fade.rgb, u_fade.a);
   float a = t.a * u_opacity;
   o = vec4(c * a, a);
@@ -154,7 +185,9 @@ export class GLRenderer {
   private vbo: WebGLBuffer;
   private textures = new Map<string, { tex: WebGLTexture; w: number; h: number; used: number }>();
   private lutTex = new Map<string, WebGLTexture>();
+  private curveTex = new Map<string, { tex: WebGLTexture; used: number }>();
   private dummyLut: WebGLTexture;
+  private dummy2D: WebGLTexture;
   private targets: Target[] = [];
   private frameNo = 0;
   width = 0; // project resolution
@@ -174,6 +207,9 @@ export class GLRenderer {
     gl.enableVertexAttribArray(1);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
     gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
+    this.dummy2D = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_2D, this.dummy2D);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
     this.dummyLut = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_3D, this.dummyLut);
     gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
@@ -283,9 +319,38 @@ export class GLRenderer {
     return new Float32Array([ax, ay, u0, v0, bx, by, u1, v0, cx2, cy2, u0, v1, dx, dy, u1, v1]);
   }
 
-  private setGradeUniforms(g: ColorGrade, layer: Layer, flipY: boolean) {
+  private setGradeUniforms(g: ColorGrade, layer: Layer, flipY: boolean, texW = 1, texH = 1) {
     const gl = this.gl;
     const u = this.prog.u;
+    const on = !g.bypass;
+    gl.uniform1f(u.u_blur, on ? g.blur ?? 0 : 0);
+    gl.uniform1f(u.u_sharpen, on ? g.sharpen ?? 0 : 0);
+    gl.uniform1f(u.u_grain, on ? g.grain ?? 0 : 0);
+    gl.uniform1f(u.u_seed, (this.frameNo % 97) * 1.37);
+    gl.uniform2f(u.u_texel, 1 / Math.max(1, texW), 1 / Math.max(1, texH));
+    const curves = on && !isIdentity(g.curves) ? g.curves! : null;
+    gl.activeTexture(gl.TEXTURE2);
+    if (curves) {
+      const key = JSON.stringify(curves);
+      let e = this.curveTex.get(key);
+      if (!e) {
+        const tex = gl.createTexture()!;
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, bakeCurves(curves));
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        e = { tex, used: 0 };
+        this.curveTex.set(key, e);
+        if (this.curveTex.size > 64) { const [k0, v0] = this.curveTex.entries().next().value!; gl.deleteTexture(v0.tex); this.curveTex.delete(k0); }
+      }
+      gl.bindTexture(gl.TEXTURE_2D, e.tex);
+    } else gl.bindTexture(gl.TEXTURE_2D, this.dummy2D);
+    gl.uniform1i(u.u_curve, 2);
+    gl.uniform1f(u.u_hasCurve, curves ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE0);
     gl.uniform4fv(u.u_lift, g.lift);
     gl.uniform4fv(u.u_gamma, g.gamma);
     gl.uniform4fv(u.u_gain, g.gain);
@@ -358,7 +423,7 @@ export class GLRenderer {
         continue;
       }
       const tex = this.getTexture(layer.key, layer.source, layer.dirty);
-      this.setGradeUniforms(layer.grade, layer, false);
+      this.setGradeUniforms(layer.grade, layer, false, layer.source.w, layer.source.h);
       this.setBlend(layer.blend);
       gl.bindTexture(gl.TEXTURE_2D, tex.tex);
       gl.bufferData(gl.ARRAY_BUFFER, this.quad(layer, layer.source.w, layer.source.h), gl.DYNAMIC_DRAW);
@@ -392,7 +457,7 @@ export class GLRenderer {
     const gl = this.gl;
     gl.useProgram(this.prog.p);
     const neutral: Layer = { ...layer, opacity: 1, wipe: undefined, circle: undefined, fadeColor: undefined };
-    this.setGradeUniforms(graded ? layer.grade : { ...layer.grade, bypass: true }, graded ? layer : neutral, true);
+    this.setGradeUniforms(graded ? layer.grade : { ...layer.grade, bypass: true }, graded ? layer : neutral, true, this.pixelW, this.pixelH);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.bufferData(gl.ARRAY_BUFFER, this.fullQuad(), gl.DYNAMIC_DRAW);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);

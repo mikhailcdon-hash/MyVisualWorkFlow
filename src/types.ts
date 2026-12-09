@@ -38,6 +38,9 @@ export interface MediaItem {
   error?: string;
 }
 
+export type CurvePoint = [number, number];
+export interface Curves { y: CurvePoint[]; r: CurvePoint[]; g: CurvePoint[]; b: CurvePoint[] }
+
 /** Primary color corrector, modelled on the lift/gamma/gain wheels found in grading suites. */
 export interface ColorGrade {
   lift: [number, number, number, number]; // r,g,b offsets + master (−1..1, 0 neutral)
@@ -54,6 +57,10 @@ export interface ColorGrade {
   highlights: number; // −1..1
   shadows: number; // −1..1
   vignette: number; // 0..1
+  blur?: number; // pixels (source), 0..30
+  sharpen?: number; // 0..2
+  grain?: number; // 0..1
+  curves?: Curves;
   lutId: string | null;
   lutMix: number; // 0..1
   bypass: boolean;

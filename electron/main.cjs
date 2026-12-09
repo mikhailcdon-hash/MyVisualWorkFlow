@@ -155,6 +155,17 @@ function registerIpc() {
     if (r.canceled) return [];
     return r.filePaths.map((p) => ({ path: p, name: path.basename(p, path.extname(p)), text: fs.readFileSync(p, 'utf8') }));
   });
+  ipcMain.handle('dialog:openText', async (_e, title, exts) => {
+    const r = await dialog.showOpenDialog(win, { title, properties: ['openFile'], filters: [{ name: exts.join(', ').toUpperCase(), extensions: exts }] });
+    if (r.canceled) return null;
+    return { path: r.filePaths[0], text: fs.readFileSync(r.filePaths[0], 'utf8') };
+  });
+  ipcMain.handle('dialog:saveText', async (_e, title, suggested, ext, text) => {
+    const r = await dialog.showSaveDialog(win, { title, defaultPath: path.join(app.getPath('documents'), suggested), filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
+    if (r.canceled) return null;
+    fs.writeFileSync(r.filePath, text);
+    return r.filePath;
+  });
   ipcMain.handle('dialog:saveExport', async (_e, suggested, ext) => {
     const r = await dialog.showSaveDialog(win, { title: 'Export', defaultPath: path.join(app.getPath('videos'), suggested), filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
     return r.canceled ? null : r.filePath;

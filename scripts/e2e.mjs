@@ -44,6 +44,8 @@ await page.evaluate(() => {
   st.setTransition(vclips[1].id, { type: 'dissolve', duration: 1 });
   st.setTransition(vclips[2].id, { type: 'wipeLeft', duration: 1 });
   st.updateGrade(vclips[0].id, { saturation: 1.6, lift: [0, 0, 0.05, 0], lutId: 'builtin:teal-orange' });
+  st.updateGrade(vclips[1].id, { curves: { y: [[0, 0], [0.25, 0.15], [0.75, 0.85], [1, 1]], r: [[0, 0], [1, 1]], g: [[0, 0], [1, 1]], b: [[0, 0], [0.5, 0.6], [1, 1]] }, grain: 0.4, sharpen: 0.5 });
+  st.updateGrade(vclips[3].id, { blur: 8 });
   st.splitAt(3, [vclips[0].id]);
   st.set({ playhead: 2, zoom: 40 });
 });

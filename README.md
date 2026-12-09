@@ -14,8 +14,8 @@ You need **Node.js 20 or newer** (one-time install).
 2. Open **Terminal** and run:
 
    ```bash
-   git clone https://github.com/mikhailcdon-hash/myvideo-editor.git
-   cd myvideo-editor
+   git clone https://github.com/mikhailcdon-hash/myvideo.git
+   cd myvideo
    npm install
    npm start
    ```
@@ -119,6 +119,8 @@ scripts/e2e.mjs  automated end-to-end test that drives the real app
 - [x] 10 transitions (dissolve, dips, wipes, push, zoom, iris)
 - [x] Titles with fonts, outline, shadow, background box and 4 animations; solid colors; adjustment clips
 - [x] Color page: Lift/Gamma/Gain/Offset wheels with master, primaries, LUT import + 8 built-in looks, bypass, copy/paste grade, apply to all
+- [x] Custom curves (Y/R/G/B), blur, sharpen and film grain per clip
+- [x] Subtitles: import .srt onto a subtitle track, export titles as .srt
 - [x] Scopes: RGB parade, luma waveform, vectorscope, histogram
 - [x] Audio page: mixer with faders, pan, mute/solo, live meters, master bus; clip volume/pan/fades
 - [x] Keyframe animation for position, zoom, rotation, opacity and volume (◆ buttons in the Inspector)
@@ -129,12 +131,12 @@ scripts/e2e.mjs  automated end-to-end test that drives the real app
 - [ ] Keyframes for color grades, plus a curve/graph editor for keyframes
 - [ ] Replace / fit-to-fill edits, ripple overwrite, slip & slide tools
 - [ ] Node-based color graph with qualifiers (HSL keying), power windows and tracking
-- [ ] Curves (custom, hue vs hue/sat/lum) and color match
+- [ ] Hue vs Hue/Sat/Lum curves and shot color match
 - [ ] Audio effects (EQ, compressor, noise reduction), audio keyframes, loudness meter (LUFS)
 - [ ] Speed ramps, freeze frames, reverse clips, optical-flow retiming
 - [ ] Multicam editing, compound clips, nested timelines
 - [ ] Effects library (blur, sharpen, glow, film grain, stabilization)
-- [ ] Subtitle tracks (SRT import/export) and auto-captions
+- [ ] Auto-captions (speech to text)
 - [ ] Background render cache and GPU decoding via WebCodecs for 4K/8K smoothness
 - [ ] Render queue with multiple jobs, XML/EDL/OTIO interchange with other editors
 - [ ] Code signing + notarized macOS builds

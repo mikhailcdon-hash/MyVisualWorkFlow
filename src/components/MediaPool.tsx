@@ -5,6 +5,7 @@ import { api, mediaUrl } from '../api';
 import type { MediaItem, TransitionType, TitleData } from '../types';
 import { formatTC } from '../model';
 import { Icon, IconButton } from './ui';
+import { exportSrt, importSrt } from '../subtitles';
 
 export async function importViaDialog() {
   const paths = await api.openMediaDialog();
@@ -137,6 +138,13 @@ function EffectsLibrary() {
             <span className="fx-icon title">T</span> {t.name}
           </div>
         ))}
+      </div>
+      <div className="fx-group">
+        <div className="fx-title">Subtitles</div>
+        <div className="btn-row">
+          <button className="small-btn" onClick={importSrt}>Import .srt</button>
+          <button className="small-btn" onClick={exportSrt}>Export titles as .srt</button>
+        </div>
       </div>
       <div className="fx-group">
         <div className="fx-title">Generators</div>

@@ -348,3 +348,13 @@ input[type='color'] { padding: 0; width: 44px; height: 22px; background: none; }
 .source-edits { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; padding-bottom: 4px; }
 .source-edits button { font-size: 11px; padding: 3px 8px; }
 .source-edits kbd { font-family: inherit; color: var(--text-dim); font-size: 10px; margin-left: 3px; }
+
+.grade-tabs { display: flex; align-items: center; gap: 2px; padding: 4px 8px; background: var(--bg2); border-bottom: 1px solid var(--line); }
+.grade-tabs > button { border: none; background: transparent; color: var(--text-dim); font-weight: 600; padding: 3px 10px; }
+.grade-tabs > button.active { color: var(--text); box-shadow: inset 0 -2px 0 var(--accent2); border-radius: 0; }
+.primaries .prim-grid { padding: 10px; }
+.curves { display: flex; gap: 12px; padding: 8px 10px; }
+.curves canvas { width: 200px; height: 200px; cursor: crosshair; border: 1px solid var(--line2); border-radius: 3px; }
+.curves-side { display: flex; flex-direction: column; gap: 4px; }
+.curves-side > button:not(.small-btn) { font-weight: 800; width: 40px; background: var(--bg3); }
+.curves-side > button.active { outline: 1px solid currentColor; }

@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('api', {
   openMediaDialog: invoke('dialog:openMedia'),
   openLutDialog: invoke('dialog:openLut'),
   saveExportDialog: invoke('dialog:saveExport'),
+  openTextDialog: invoke('dialog:openText'),
+  saveTextDialog: invoke('dialog:saveText'),
   saveProject: invoke('project:save'),
   openProject: invoke('project:open'),
   autosave: invoke('project:autosave'),

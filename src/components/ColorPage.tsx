@@ -10,6 +10,7 @@ import Viewer from './Viewer';
 import Scopes from './Scopes';
 import Timeline from './Timeline';
 import { Section, Slider } from './ui';
+import CurvesEditor from './CurvesEditor';
 
 let gradeClipboard: ColorGrade | null = null;
 
@@ -64,6 +65,7 @@ function ClipStrip({ selectedId }: { selectedId?: string }) {
 
 function GradePanel({ clip: c }: { clip: Clip }) {
   const g = c.color;
+  const [tab, setTab] = useState<'primaries' | 'curves' | 'effects'>('primaries');
   const up = (patch: Partial<ColorGrade>, live?: boolean) => useStore.getState().updateGrade(c.id, patch, live);
   return (
     <div className="grade-panel">
@@ -74,7 +76,14 @@ function GradePanel({ clip: c }: { clip: Clip }) {
         <ColorWheel label="Offset" value={g.offset} range={0.25} masterRange={0.5} onChange={(v, l) => up({ offset: v }, l)} />
       </div>
       <div className="primaries">
-        <Section title="Primaries" right={<GradeActions clip={c} />}>
+        <div className="grade-tabs">
+          {(['primaries', 'curves', 'effects'] as const).map((t) => (
+            <button key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>{t[0].toUpperCase() + t.slice(1)}</button>
+          ))}
+          <span style={{ flex: 1 }} />
+          <GradeActions clip={c} />
+        </div>
+        {tab === 'primaries' && (
           <div className="prim-grid">
             <Slider label="Exposure" value={g.exposure} min={-4} max={4} step={0.01} def={0} format={(v) => `${v > 0 ? '+' : ''}${v.toFixed(2)} EV`} onChange={(v, l) => up({ exposure: v }, l)} />
             <Slider label="Contrast" value={g.contrast} min={0} max={2} step={0.01} def={1} onChange={(v, l) => up({ contrast: v }, l)} />
@@ -87,7 +96,16 @@ function GradePanel({ clip: c }: { clip: Clip }) {
             <Slider label="Shadows" value={g.shadows} min={-1} max={1} step={0.01} def={0} onChange={(v, l) => up({ shadows: v }, l)} />
             <Slider label="Vignette" value={g.vignette} min={0} max={1} step={0.01} def={0} onChange={(v, l) => up({ vignette: v }, l)} />
           </div>
-        </Section>
+        )}
+        {tab === 'curves' && <CurvesEditor value={g.curves} onChange={(cv, l) => up({ curves: cv }, l)} />}
+        {tab === 'effects' && (
+          <div className="prim-grid">
+            <Slider label="Blur" value={g.blur ?? 0} min={0} max={30} step={0.1} def={0} unit=" px" onChange={(v, l) => up({ blur: v }, l)} />
+            <Slider label="Sharpen" value={g.sharpen ?? 0} min={0} max={2} step={0.01} def={0} onChange={(v, l) => up({ sharpen: v }, l)} />
+            <Slider label="Film grain" value={g.grain ?? 0} min={0} max={1} step={0.01} def={0} onChange={(v, l) => up({ grain: v }, l)} />
+            <Slider label="Vignette" value={g.vignette} min={0} max={1} step={0.01} def={0} onChange={(v, l) => up({ vignette: v }, l)} />
+          </div>
+        )}
       </div>
       <LutPanel clip={c} />
     </div>

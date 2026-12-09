@@ -35,6 +35,8 @@ export interface Bridge {
   openMediaDialog(): Promise<string[]>;
   openLutDialog(): Promise<{ path: string; name: string; text: string }[]>;
   saveExportDialog(suggested: string, ext: string): Promise<string | null>;
+  openTextDialog(title: string, exts: string[]): Promise<{ path: string; text: string } | null>;
+  saveTextDialog(title: string, suggested: string, ext: string, text: string): Promise<string | null>;
   saveProject(json: string, path: string | null): Promise<string | null>;
   openProject(): Promise<{ path: string; json: string } | null>;
   autosave(json: string): Promise<boolean>;
