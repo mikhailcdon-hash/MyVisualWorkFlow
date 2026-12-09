@@ -3,6 +3,7 @@ import React, { useEffect, useRef } from 'react';
 import { Engine } from '../viewport/engine';
 import { useApp } from '../core/store';
 import { TopBar } from './TopBar';
+import { Timeline } from './Timeline';
 import { Toolbar, Library, Outliner, AdjustPanel, NavWidget, StatusBar, SculptBar } from './Panels';
 import { Properties } from './Properties';
 import { Dialogs } from './Dialogs';
@@ -76,6 +77,7 @@ export function App() {
           <Properties />
         </div>
       </div>
+      <Timeline />
       <StatusBar />
       <Dialogs />
     </div>

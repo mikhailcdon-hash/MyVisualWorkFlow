@@ -1,5 +1,7 @@
 // Keyboard shortcuts. One table drives both the key handling and the
 // "Keyboard shortcuts" help dialog.
+import { insertKey, deleteKey } from '../core/anim';
+import { goToFrame } from './Timeline';
 import { useApp } from '../core/store';
 import * as Ops from '../core/ops';
 import * as A from './actions';
@@ -62,6 +64,10 @@ export const SHORTCUTS: Shortcut[] = [
   { group: 'Mesh editing', keys: 'P', label: 'Separate selection', when: 'edit' },
   { group: 'Mesh editing', keys: 'Shift+N', label: 'Recalculate normals', when: 'edit' },
   { group: 'Mesh editing', keys: 'Alt+click edge', label: 'Select edge loop', when: 'edit' },
+  { group: 'Animation', keys: 'Space', label: 'Play / pause' },
+  { group: 'Animation', keys: 'K', label: 'Insert keyframe for selection' },
+  { group: 'Animation', keys: 'Alt+K', label: 'Delete keyframe at current frame' },
+  { group: 'Animation', keys: 'Home / End', label: 'Go to first / last frame' },
 ];
 
 export const prettyKeys = (k: string) => k.replace(/Mod\+/g, isMac ? '⌘' : 'Ctrl+').replace(/Shift\+/g, isMac ? '⇧' : 'Shift+').replace(/Alt\+/g, isMac ? '⌥' : 'Alt+');
@@ -117,6 +123,7 @@ export function handleKey(e: KeyboardEvent) {
     if (e.code === 'KeyZ') { s.set({ xray: !s.xray }); return handled(); }
     if (e.code === 'KeyH') { A.hideSelected(true); return handled(); }
     if (e.code === 'KeyM' && edit) { runOp(Ops.mergeCenter); return handled(); }
+    if (e.code === 'KeyK' && !edit && s.selected.length) { runOp(deleteKey, { ids: s.selected, frame: s.frame }); return handled(); }
     return;
   }
 
@@ -128,6 +135,7 @@ export function handleKey(e: KeyboardEvent) {
   }
   switch (k) {
     case 'tab': A.toggleEditMode(); return handled();
+    case ' ': if (s.mode === 'object') { s.set({ playing: !s.playing }); return handled(); } return;
     case 'escape':
       if (A.engine?.loopCutArmed) { A.engine.loopCutArmed = false; s.toast('Loop cut cancelled'); return handled(); }
       if (s.tool === 'measure') { s.set({ measure: null }); return handled(); }
@@ -163,6 +171,9 @@ export function handleKey(e: KeyboardEvent) {
     switch (k) {
       case 'f': A.engine?.frameSelection(); return handled();
       case 'd': runOp(Ops.dropToFloor); return handled();
+      case 'k': if (s.selected.length) runOp(insertKey, { ids: s.selected, frame: s.frame }); return handled();
+      case 'home': goToFrame(0); return handled();
+      case 'end': goToFrame(s.doc.settings.frameEnd); return handled();
       case '1': A.engine?.setView('front'); return handled();
       case '3': A.engine?.setView('right'); return handled();
       case '7': A.engine?.setView('top'); return handled();

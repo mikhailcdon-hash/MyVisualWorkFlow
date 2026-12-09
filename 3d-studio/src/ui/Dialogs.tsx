@@ -6,6 +6,7 @@ import { exportModels, printCheck } from './actions';
 import { ExportFormat } from '../io/formats';
 import { SHORTCUTS, prettyKeys } from './shortcuts';
 import { Icon } from './icons';
+import { recordVideo } from './Timeline';
 
 function Modal({ title, children, wide }: { title: string; children: React.ReactNode; wide?: boolean }) {
   const close = () => useApp.getState().set({ dialog: null });
@@ -34,6 +35,7 @@ export function Dialogs() {
   if (dialog === 'printCheck') return <PrintCheckDialog />;
   if (dialog === 'shortcuts') return <ShortcutsDialog />;
   if (dialog === 'about') return <AboutDialog />;
+  if (dialog === 'video') return <VideoDialog />;
   return null;
 }
 
@@ -159,6 +161,39 @@ function AboutDialog() {
         <h2>Facet Studio <small>0.1</small></h2>
         <p>A 3D modeling studio: quick design with shapes and holes, real mesh editing, modifiers, materials, path-traced rendering and 3D-print export.</p>
         <p className="muted">Built with Electron, React and three.js. Units are millimetres, Z is up.</p>
+      </div>
+    </Modal>
+  );
+}
+
+function VideoDialog() {
+  const anyAnimated = useApp((s) => Object.values(s.doc.objects).some((o) => o.keys && o.keys.length > 0));
+  const settings = useApp((s) => s.doc.settings);
+  const [kind, setKind] = useState<'animation' | 'turntable'>(anyAnimated ? 'animation' : 'turntable');
+  const [seconds, setSeconds] = useState(6);
+  const [busy, setBusy] = useState(false);
+  const go = async () => {
+    setBusy(true);
+    try { await recordVideo(kind, seconds, 1280); } finally { setBusy(false); useApp.getState().set({ dialog: null }); }
+  };
+  return (
+    <Modal title="Record video">
+      <div className="fmt-list">
+        <label className={`fmt ${kind === 'animation' ? 'on' : ''}`}>
+          <input type="radio" checked={kind === 'animation'} disabled={!anyAnimated} onChange={() => setKind('animation')} />
+          <b>Animation</b><span>{anyAnimated ? `Plays frames 0–${settings.frameEnd} at ${settings.fps} fps from the current view.` : 'Add keyframes first (select an object, press K).'}</span>
+        </label>
+        <label className={`fmt ${kind === 'turntable' ? 'on' : ''}`}>
+          <input type="radio" checked={kind === 'turntable'} onChange={() => setKind('turntable')} />
+          <b>Turntable</b><span>The camera circles the model once. Great for showing off a design.</span>
+        </label>
+      </div>
+      {kind === 'turntable' && <label className="check-line">Length (seconds) <input type="number" min={1} max={60} value={seconds} onChange={(e) => setSeconds(Math.max(1, Math.min(60, +e.target.value || 6)))} style={{ width: 60 }} /></label>}
+      <div className="hint">Records what the viewport shows as a WebM video (plays in browsers, VLC, and imports into most editors). Tip: switch to Rendered shading first for the best look.</div>
+      <div className="modal-foot">
+        <span className="spacer" />
+        <button onClick={() => useApp.getState().set({ dialog: null })} disabled={busy}>Cancel</button>
+        <button className="primary" onClick={go} disabled={busy}>{busy ? 'Recording…' : 'Record'}</button>
       </div>
     </Modal>
   );

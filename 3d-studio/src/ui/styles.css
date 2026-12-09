@@ -255,3 +255,18 @@ textarea.text.area { resize: vertical; font: inherit; min-height: 44px; margin-b
 .sculptbar .sep { width: 1px; height: 18px; background: var(--line2); }
 .sculptbar .btn { background: var(--bg3); border: 1px solid var(--line2); border-radius: 5px; padding: 4px 8px; }
 .sculptbar .btn:hover { border-color: var(--accent); }
+
+/* ---------- timeline ---------- */
+.timeline { height: 40px; display: flex; align-items: center; gap: 10px; padding: 0 10px; background: var(--bg1); border-top: 1px solid var(--line); user-select: none; }
+.tl-controls, .tl-right { display: flex; align-items: center; gap: 4px; flex: none; }
+.timeline button { height: 26px; min-width: 26px; padding: 0 7px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+.timeline button.play { min-width: 32px; }
+.timeline .key-btn.on { color: #ffcf4a; border-color: #8a6d1e; }
+.tl-frame { width: 64px; } .tl-num { width: 56px; }
+.check-line.small { margin: 0 0 0 6px; font-size: 11px; color: var(--text2); }
+.tl-track { position: relative; flex: 1; height: 28px; background: var(--bg0); border: 1px solid var(--line); border-radius: 5px; cursor: ew-resize; overflow: visible; min-width: 120px; }
+.tl-tick { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(255,255,255,0.07); pointer-events: none; }
+.tl-tick span { position: absolute; top: 1px; left: 3px; font-size: 9px; color: var(--text3); }
+.tl-key { position: absolute; bottom: 5px; width: 10px; height: 10px; margin-left: -5px; background: #ffcf4a; transform: rotate(45deg); border: 1px solid #000; cursor: grab; z-index: 1; }
+.tl-key.cur { background: #fff3c4; }
+.tl-head { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; z-index: 2; }

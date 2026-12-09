@@ -69,7 +69,9 @@ export interface AppState {
   measure: Measurement | null;
   filePath: string | null;
   dirty: boolean;
-  dialog: null | 'export' | 'shortcuts' | 'printCheck' | 'about' | 'settings';
+  dialog: null | 'export' | 'shortcuts' | 'printCheck' | 'about' | 'settings' | 'video';
+  autoKey: boolean;
+  timelineOpen: boolean;
   rightTab: 'object' | 'modifiers' | 'material' | 'scene';
   brush: import('../viewport/sculpt').BrushSettings;
   libraryOpen: boolean;
@@ -91,6 +93,18 @@ export interface AppState {
 }
 
 const MAX_HISTORY = 200;
+
+/** Functions called after every new undo step (used by auto-keying). */
+export const commitHooks: ((label: string) => void)[] = [];
+
+/** Swap the current document without creating an undo step (e.g. posing the scene at a frame). */
+export function setDocSilently(doc: Doc) {
+  const s = useApp.getState();
+  if (doc === s.doc) return;
+  const history = s.history.slice();
+  history[s.hIndex] = { ...history[s.hIndex], doc };
+  useApp.setState({ doc, history, docVersion: s.docVersion + 1 });
+}
 
 export const emptyEditSel = (): EditSel => ({ verts: [], edges: [], faces: [] });
 
@@ -130,6 +144,8 @@ export const useApp = create<AppState>((set, get) => ({
   rightTab: 'object',
   libraryOpen: true,
   brush: { type: 'draw', radius: 60, strength: 0.5, invert: false, symmetryX: false },
+  autoKey: true,
+  timelineOpen: true,
 
   commit: (label, doc, extra) => {
     const s = get();
@@ -137,6 +153,7 @@ export const useApp = create<AppState>((set, get) => ({
     history.push({ doc, label });
     while (history.length > MAX_HISTORY) history.shift();
     set({ doc, history, hIndex: history.length - 1, docVersion: s.docVersion + 1, dirty: true, lastOp: null, ...extra });
+    for (const h of commitHooks) h(label);
   },
   replaceTop: (doc, extra) => {
     const s = get();

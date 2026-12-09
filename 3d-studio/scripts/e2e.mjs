@@ -180,6 +180,25 @@ try {
   await page.fill('textarea.text.area', 'Facet 3D');
   await shot('07b-text');
 
+  // animation: key at frame 0, move at frame 60 (auto-key), check in-between pose
+  await page.click('.viewport canvas', { position: { x: 5, y: 5 } }).catch(() => {});
+  await S(() => { const s = window.__facet.store.getState(); const id = Object.keys(s.doc.objects).find((k) => s.doc.objects[k].text); s.select([id]); document.activeElement?.blur(); });
+  await page.keyboard.press('Home');
+  await page.keyboard.press('k');
+  check(await S(() => { const s = window.__facet.store.getState(); return s.doc.objects[s.selected[0]].keys?.length === 1; }), 'K inserts a keyframe');
+  const tb = await page.locator('.tl-track').boundingBox();
+  await page.mouse.click(tb.x + tb.width * 0.5, tb.y + tb.height / 2);
+  check(await S(() => window.__facet.store.getState().frame) === 60, 'clicking the timeline jumps to frame 60');
+  const x0 = await S(() => { const s = window.__facet.store.getState(); return s.doc.objects[s.selected[0]].t.p[0]; });
+  for (let i = 0; i < 4; i++) await page.keyboard.press('Shift+ArrowRight');
+  const anim = await S(() => { const s = window.__facet.store.getState(); const o = s.doc.objects[s.selected[0]]; return { keys: o.keys.map((k) => k.frame), x: o.t.p[0] }; });
+  check(anim.keys.join() === '0,60' && anim.x > x0 + 10, `auto-key records the move at frame 60 (${JSON.stringify(anim)})`);
+  await page.mouse.click(tb.x + tb.width * 0.25, tb.y + tb.height / 2);
+  const mid = await S(() => { const s = window.__facet.store.getState(); return s.doc.objects[s.selected[0]].t.p[0]; });
+  check(s_between(mid, x0, anim.x), `frame 30 is in between (${x0} < ${mid} < ${anim.x})`);
+  await shot('07c-timeline');
+  await page.keyboard.press('Home');
+
   // shading modes + quad view
   await S(() => window.__facet.store.getState().set({ shading: 'material' }));
   await shot('08-material');
@@ -204,6 +223,7 @@ try {
   console.log('FAIL exception', e);
   failures++;
 }
+function s_between(m, a, b) { return m > Math.min(a, b) + 1e-6 && m < Math.max(a, b) - 1e-6; }
 const relevant = errors.filter((e) => !/GPU stall|swiftshader|WebGL: INVALID|favicon/i.test(e));
 check(relevant.length === 0, `no console errors${relevant.length ? ': ' + relevant.slice(0, 5).join(' | ') : ''}`);
 await browser.close();

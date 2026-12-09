@@ -59,9 +59,13 @@ developer the first time: right-click the app › **Open** › **Open**.)
 | Undo | **⌘Z** (redo: **⇧⌘Z**). The full history is in **Scene › History** |
 | See it nicely | Shading buttons at the top: Wireframe, Solid, Material, **Rendered** (soft shadows and reflections) |
 | 3D print | **File › Print check** (closed surface, size vs. your printer bed, weight), then **Export** STL or 3MF |
+| Sculpt | Select a shape, click **Sculpt** at the top. Paint on it with the brushes at the bottom (**1–7** switch brush, **[ ]** brush size, **X** mirror). **Add detail** makes strokes smoother |
+| 3D text | Click **Text** in the Shapes panel, then type your words on the right |
+| Animate | Select a shape, press **K** (key) at frame 0. Click further along the timeline at the bottom, move the shape — a new key is made for you. Press **Space** to play |
+| Make a video | Click **● Video** on the timeline: record the animation, or a turntable that spins the camera around your model |
 | All shortcuts | **⌘/** |
 
-## What's inside (v0.1)
+## What's inside (v0.3)
 
 - **Viewport:** orbit/pan/zoom-to-cursor, single or four-view layout (Top/Front/Right/Perspective),
   perspective/orthographic, smart grid, print-bed outline, X-ray, size label, measuring tool.
@@ -82,18 +86,28 @@ developer the first time: right-click the app › **Open** › **Open**.)
   STL/OBJ/GLB/3MF/PLY. Drag files onto the window to import.
 - **Print check:** watertight test, inside-out faces, floating/below-plate, fits-bed, volume and
   PLA weight, one-click repair.
+- **Sculpting:** Draw, Inflate, Smooth, Grab, Flatten, Pinch and Crease brushes with radius,
+  strength, mirror-X and "Add detail" (subdivide for finer strokes). Each stroke is one undo step.
+- **3D text:** any installed font, bold/italic, size, depth, letter spacing; stays editable and
+  works with holes and booleans (great for name tags and labels).
+- **Animation:** timeline with play/pause, keyframes (K / Alt+K), auto-key, drag keys to retime,
+  smooth easing, frame range and FPS. Saved in the project file.
+- **Video:** record the animation or a 360° turntable to a WebM video.
 
 ## Roadmap
 
 Next up (roughly in order):
 
-1. Sculpting basics (grab, inflate, smooth brushes)
-2. Animation keyframes and a timeline (move/rotate/scale over time, playback, export frames)
-3. Text shapes, SVG import and extrude
-4. Snap-to-surface placement and a movable workplane (like placing shapes on a slanted face)
-5. More precise CAD-style booleans and a "hollow for printing" tool
-6. Custom shape library (save your own parts)
-7. WebGPU path-traced final renders
+Done so far: sculpting basics, 3D text, animation timeline + video recording.
+
+Next up (roughly in order):
+
+1. Snap-to-surface placement (drop a shape onto the face of another, like Tinkercad's workplane)
+2. SVG import and extrude (logos, outlines)
+3. "Hollow for printing" tool and wall-thickness check
+4. Custom shape library (save your own parts)
+5. Animation curves editor, camera animation, rendering image sequences
+6. WebGPU path-traced final renders
 
 ## Decisions I made (and why)
 
@@ -104,6 +118,9 @@ Next up (roughly in order):
 - **Rendered mode** is high-quality real-time (shadows, reflections, ambient occlusion). I tried a
   GPU path tracer, but the WebGL version no longer works with current three.js; a WebGPU path
   tracer is on the roadmap.
+- **Animation** keys whole-object transforms (position, rotation, scale) with smooth ease-in/out.
+  Auto-key only records for objects that already have a key, so normal modelling never creates
+  keys by surprise. Videos are WebM because the app can record them without extra tools.
 - **Shortcuts** mix common conventions: W/E/R for move/rotate/scale (like many 3D tools), Tab for
   edit mode, Shift+E to extrude (plain E is rotate).
 
