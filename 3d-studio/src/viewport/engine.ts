@@ -13,6 +13,7 @@ import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-
 import { useApp, AppState, EditSel, emptyEditSel, DocDraft as DocDraftCls } from '../core/store';
 import { Doc, SceneObject, Material, descendants } from '../core/doc';
 import { wallThickness, thicknessColor } from '../core/analysis';
+import { proportionalTransform } from '../core/meshops';
 import { MeshData, triangulate, buildEdges, edgeKey, edgeFromKey, vget, transformMesh, bounds, faceCenter } from '../core/mesh';
 import { evaluated, evaluatedWorld } from '../core/evaluate';
 import { localMatrix, setWorld, worldMatrix } from '../core/xform';
@@ -850,7 +851,8 @@ export class Engine {
     if (this.gizmoStart.mesh && s.active) {
       const ow = this.gizmoStart.objWorld!;
       const local = ow.clone().invert().multiply(delta).multiply(ow);
-      const m = transformMesh(this.gizmoStart.mesh, local.elements, this.gizmoStart.verts);
+      const pe = s.propEdit;
+      const m = pe.on ? proportionalTransform(this.gizmoStart.mesh, local.elements, this.gizmoStart.verts ?? [], pe.radius) : transformMesh(this.gizmoStart.mesh, local.elements, this.gizmoStart.verts);
       const e = this.entries.get(s.active);
       const o = s.doc.objects[s.active];
       if (e?.mesh) {
@@ -904,7 +906,7 @@ export class Engine {
     if (start.mesh && s.active) {
       const ow = start.objWorld!;
       const local = ow.clone().invert().multiply(delta).multiply(ow);
-      s.runOp(Ops.transformVerts, { matrix: Array.from(local.elements) });
+      s.runOp(Ops.transformVerts, { matrix: Array.from(local.elements), radius: s.propEdit.on ? s.propEdit.radius : 0 });
     } else {
       const ids: string[] = [];
       const ts: any[] = [];

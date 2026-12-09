@@ -79,6 +79,8 @@ export interface AppState {
   workplane: Workplane | null;
   /** wall-thickness heat map: minimum printable wall in mm, or null when off */
   thickView: number | null;
+  /** proportional (soft) editing radius in mm; 0 = off. Toggle with O in Edit mode */
+  propEdit: { on: boolean; radius: number };
   rightTab: 'object' | 'modifiers' | 'material' | 'scene';
   brush: import('../viewport/sculpt').BrushSettings;
   libraryOpen: boolean;
@@ -156,6 +158,7 @@ export const useApp = create<AppState>((set, get) => ({
   section: null,
   workplane: null,
   thickView: null,
+  propEdit: { on: false, radius: 20 },
 
   commit: (label, doc, extra) => {
     const s = get();

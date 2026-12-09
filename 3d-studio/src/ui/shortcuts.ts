@@ -65,6 +65,7 @@ export const SHORTCUTS: Shortcut[] = [
   { group: 'Mesh editing', keys: 'P', label: 'Separate selection', when: 'edit' },
   { group: 'Mesh editing', keys: 'Shift+N', label: 'Recalculate normals', when: 'edit' },
   { group: 'Mesh editing', keys: 'Alt+click edge', label: 'Select edge loop', when: 'edit' },
+  { group: 'Mesh editing', keys: 'O', label: 'Soft (proportional) editing on/off; [ ] change radius', when: 'edit' },
   { group: 'Objects', keys: 'Mod+C / Mod+X / Mod+V', label: 'Copy / cut / paste (works between projects)', when: 'object' },
   { group: 'Objects', keys: 'Shift+W', label: 'Workplane tool (click a face to build on it)', when: 'object' },
   { group: 'View', keys: 'Alt+X', label: 'Section view (cut models open)' },
@@ -174,6 +175,8 @@ export function handleKey(e: KeyboardEvent) {
       case 'f': runOp(Ops.fillOp); return handled();
       case 'l': editSelect('linked'); return handled();
       case 'p': runOp(Ops.separateSelection); return handled();
+      case 'o': { const pe = s.propEdit; s.set({ propEdit: { ...pe, on: !pe.on } }); s.toast(`Soft editing ${!pe.on ? `on (radius ${pe.radius} mm, [ ] to change)` : 'off'}`); return handled(); }
+      case '[': case ']': if (s.propEdit.on) { const r = Math.max(1, Math.min(2000, Math.round(s.propEdit.radius * (k === ']' ? 1.25 : 0.8)))); s.set({ propEdit: { ...s.propEdit, radius: r } }); s.toast(`Soft editing radius ${r} mm`); return handled(); } return;
     }
   } else {
     switch (k) {

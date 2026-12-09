@@ -330,6 +330,28 @@ try {
   await shot('09d-thickness');
   await S(() => window.__facet.store.getState().set({ thickView: null, section: null }));
 
+  // soft (proportional) editing: pulling one vertex of a sphere drags its neighbours along
+  const soft = await S(async () => {
+    const { store, ops, actions } = window.__facet;
+    store.getState().runOp(ops.addPrimitive, { kind: 'sphere', at: [-200, -200, 0] });
+    const id = store.getState().active;
+    actions.toggleEditMode();
+    store.getState().set({ selMode: 'vert' });
+    const m = store.getState().doc.objects[id].mesh;
+    let top = 0; for (let i = 0; i < m.v.length / 3; i++) if (m.v[i * 3 + 2] > m.v[top * 3 + 2]) top = i;
+    store.getState().setEditSel({ verts: [top], edges: [], faces: [] });
+    store.getState().set({ propEdit: { on: true, radius: 8 } });
+    store.getState().runOp(ops.transformVerts, { matrix: [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,10,1], radius: 8 });
+    const m2 = store.getState().doc.objects[id].mesh;
+    let moved = 0; for (let i = 0; i < m.v.length / 3; i++) if (Math.abs(m2.v[i * 3 + 2] - m.v[i * 3 + 2]) > 1e-6) moved++;
+    window.__facet.engine.frameSelection();
+    return { moved, adjust: !!document.querySelector('.adjust') };
+  });
+  check(soft.moved > 20, `soft editing moves neighbouring vertices too (${soft.moved})`);
+  await page.waitForTimeout(300);
+  await shot('06c-soft-edit');
+  await S(() => { window.__facet.actions.toggleEditMode(); window.__facet.store.getState().set({ propEdit: { on: false, radius: 20 } }); });
+
   // export / print check dialogs
   await S(() => window.__facet.store.getState().set({ dialog: 'printCheck' }));
   await shot('10-printcheck');

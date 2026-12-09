@@ -764,16 +764,17 @@ export const smoothOp = editOp<{ factor: number; iterations: number }>('Smooth v
 ]);
 
 /** Move/rotate/scale selected vertices with a matrix (in object space). */
-export const transformVerts: OpDef<{ matrix: number[]; label?: string }> = {
+export const transformVerts: OpDef<{ matrix: number[]; radius?: number; label?: string }> = {
   label: 'Move vertices',
-  apply: (doc, { matrix }, ctx) => {
+  params: [{ key: 'radius', label: 'Soft radius', unit: 'mm', min: 0, max: 10000, step: 1 }],
+  apply: (doc, { matrix, radius = 0 }, ctx) => {
     const id = ctx.active;
     const o = id ? doc.objects[id] : null;
     if (!o?.mesh) return null;
     const vs = selVerts(o.mesh, ctx.editSel, ctx.selMode);
     if (!vs.length) return null;
     const d = new DocDraft(doc);
-    d.setMesh(id!, transformMesh(o.mesh, matrix, vs));
+    d.setMesh(id!, radius > 0 ? M.proportionalTransform(o.mesh, matrix, vs, radius) : transformMesh(o.mesh, matrix, vs));
     return { doc: d.doc };
   },
 };

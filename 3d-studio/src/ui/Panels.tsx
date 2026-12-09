@@ -50,6 +50,7 @@ export function Toolbar() {
           <button className={`tb ${engine?.loopCutArmed ? 'on' : ''}`} title={`Loop cut: then click an edge (${mod}R)`} onClick={() => armLoopCut()}><Icon.loopcut /></button>
           <button className="tb" title="Subdivide selected faces" onClick={() => run(Ops.subdivideOp, {})}><Icon.subdivide /></button>
           <button className="tb" title="Delete (Del)" onClick={() => deleteSelection()}><Icon.trash /></button>
+          <PropButton />
         </>
       ) : (
         <>
@@ -161,6 +162,16 @@ export function SectionBar() {
       <button className="btn" onClick={() => set({ flip: !sec.flip })} title="Show the other side">Flip</button>
       <button className="btn" onClick={() => useApp.getState().set({ section: null })}>Done</button>
     </div>
+  );
+}
+
+function PropButton() {
+  const pe = useApp((s) => s.propEdit);
+  return (
+    <button className={`tb ${pe.on ? 'on' : ''}`} title={`Soft editing (O): moving vertices also pulls their neighbours within ${pe.radius} mm. [ and ] change the radius.`}
+      onClick={() => { useApp.getState().set({ propEdit: { ...pe, on: !pe.on } }); useApp.getState().toast(`Soft editing ${!pe.on ? `on (radius ${pe.radius} mm)` : 'off'}`); }}>
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><circle cx="12" cy="12" r="9" strokeDasharray="2 2.4" /><circle cx="12" cy="12" r="2.5" fill="currentColor" /></svg>
+    </button>
   );
 }
 

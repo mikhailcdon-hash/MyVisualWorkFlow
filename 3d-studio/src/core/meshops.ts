@@ -3,7 +3,7 @@
 
 import {
   MeshData, Vec3, add, sub, scale, dot, cross, norm, len, lerp, vget, vcount,
-  faceNormal, faceCenter, buildEdges, edgeKey, vertexFaces, compact, triangulateFace,
+  faceNormal, faceCenter, buildEdges, edgeKey, vertexFaces, compact, triangulateFace, transformMesh,
 } from './mesh';
 
 export interface OpResult {
@@ -947,4 +947,45 @@ export function translateVerts(m: MeshData, verts: Iterable<number>, d: Vec3): M
   const v = m.v.slice();
   for (const i of verts) setV(v, i, add(vget(m, i), d));
   return { v, f: m.f };
+}
+
+/** Proportional ("soft") transform: selected vertices get the full matrix, others within
+ *  `radius` of the nearest selected vertex get a smoothly fading share of it. */
+export function proportionalTransform(m: MeshData, e: ArrayLike<number>, sel: number[], radius: number): MeshData {
+  if (!(radius > 0) || !sel.length) return transformMesh(m, e, sel);
+  const n = m.v.length / 3;
+  const isSel = new Uint8Array(n);
+  for (const i of sel) isSel[i] = 1;
+  // spatial hash of the selected vertices (cell = radius)
+  const cell = radius;
+  const key = (x: number, y: number, z: number) => `${x},${y},${z}`;
+  const grid = new Map<string, number[]>();
+  for (const i of sel) {
+    const k = key(Math.floor(m.v[i * 3] / cell), Math.floor(m.v[i * 3 + 1] / cell), Math.floor(m.v[i * 3 + 2] / cell));
+    let b = grid.get(k); if (!b) grid.set(k, (b = [])); b.push(i);
+  }
+  const v = m.v.slice();
+  const tx = (x: number, y: number, z: number): [number, number, number] => {
+    const w = e[3] * x + e[7] * y + e[11] * z + e[15] || 1;
+    return [(e[0] * x + e[4] * y + e[8] * z + e[12]) / w, (e[1] * x + e[5] * y + e[9] * z + e[13]) / w, (e[2] * x + e[6] * y + e[10] * z + e[14]) / w];
+  };
+  for (let i = 0; i < n; i++) {
+    const x = m.v[i * 3], y = m.v[i * 3 + 1], z = m.v[i * 3 + 2];
+    let wgt = 0;
+    if (isSel[i]) wgt = 1;
+    else {
+      const cx = Math.floor(x / cell), cy = Math.floor(y / cell), cz = Math.floor(z / cell);
+      let best = Infinity;
+      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let c = -1; c <= 1; c++) {
+        const list = grid.get(key(cx + a, cy + b, cz + c));
+        if (!list) continue;
+        for (const j of list) { const d = Math.hypot(m.v[j * 3] - x, m.v[j * 3 + 1] - y, m.v[j * 3 + 2] - z); if (d < best) best = d; }
+      }
+      if (best < radius) { const t = 1 - best / radius; wgt = t * t * (3 - 2 * t); }
+    }
+    if (wgt <= 0) continue;
+    const p = tx(x, y, z);
+    v[i * 3] = x + (p[0] - x) * wgt; v[i * 3 + 1] = y + (p[1] - y) * wgt; v[i * 3 + 2] = z + (p[2] - z) * wgt;
+  }
+  return { v, f: m.f.map((f) => f.slice()) };
 }

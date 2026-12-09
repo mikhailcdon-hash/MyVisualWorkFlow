@@ -58,6 +58,7 @@ developer the first time: right-click the app › **Open** › **Open**.)
 | Make a hole | Select a shape and press **Shift+H** (or click **Hole** on the right) |
 | Combine | Select solids and holes, press **⌘G**. Holes are cut out, solids are joined |
 | Edit the mesh | Press **Tab** (or double-click a shape). **1 / 2 / 3** choose vertices / edges / faces. **Shift+E** extrude, **I** inset, **⌘B** bevel, **⌘R** loop cut (then click an edge) |
+| Soft editing | In Edit mode press **O** (or the dotted-circle button): moving a vertex also pulls its neighbours smoothly. **[ ]** change the reach; you can also change it after the move in the small panel |
 | Tweak the last action | After extrude, inset, bevel, etc. a small panel appears bottom-left: change the numbers and the result updates |
 | Undo | **⌘Z** (redo: **⇧⌘Z**). The full history is in **Scene › History** |
 | See it nicely | Shading buttons at the top: Wireframe, Solid, Material, **Rendered** (soft shadows and reflections) |
@@ -69,7 +70,7 @@ developer the first time: right-click the app › **Open** › **Open**.)
 | Make a video | Click **● Video** on the timeline: record the animation, or a turntable that spins the camera around your model |
 | All shortcuts | **⌘/** |
 
-## What's inside (v0.7)
+## What's inside (v0.8)
 
 - **Viewport:** orbit/pan/zoom-to-cursor, single or four-view layout (Top/Front/Right/Perspective),
   perspective/orthographic, smart grid, print-bed outline, X-ray, size label, measuring tool.
@@ -81,7 +82,7 @@ developer the first time: right-click the app › **Open** › **Open**.)
 - **Mesh editing:** vertex/edge/face selection (click, box, edge loops, linked, grow, invert),
   extrude (region or individual), inset (region or individual), bevel (with segments),
   loop cut (multiple cuts + slide), subdivide, merge, dissolve, fill, separate, flip/recalculate
-  normals, triangulate, smooth.
+  normals, triangulate, smooth, and **soft (proportional) editing** with an adjustable radius.
 - **Modifiers:** Subdivision Surface, Mirror, Array, Radial Array, Solidify, Bevel, Smooth,
   Boolean, Twist, Taper, Weld, Triangulate. Reorder, toggle, apply.
 - **Materials:** colour, metallic, roughness, clearcoat, glass, opacity, glow, with presets.
@@ -121,7 +122,7 @@ SVG import, hollow for printing, section view, My parts library, copy/paste, mov
 Next up (roughly in order):
 
 1. Animation curves editor, camera animation, rendering image sequences
-2. Proportional (soft) editing and a knife tool in Edit mode
+2. Knife tool and edge slide in Edit mode
 3. Image textures on materials
 4. WebGPU path-traced final renders
 
