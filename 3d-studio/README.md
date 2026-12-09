@@ -52,12 +52,14 @@ developer the first time: right-click the app › **Open** › **Open**.)
 | Select | Click. **Shift/⌘-click** adds. **Drag a box** on empty space to select many |
 | Move / rotate / scale | Press **W / E / R** and drag the coloured arrows, rings or boxes. Moves snap to the grid (change the step at the top) |
 | Exact sizes | Type into **Position / Rotation / Size** on the right. You can type maths like `20+5`, `1in` or `3cm`. Drag a number left/right to scrub it |
+| Stack shapes | Drag a shape over another one: it climbs on top and sits on its surface. Drag it off and it lands back on the grid (hold **Alt** to slide without climbing). Shapes dragged from the panel onto the side of another shape stand on that face |
 | Make a hole | Select a shape and press **Shift+H** (or click **Hole** on the right) |
 | Combine | Select solids and holes, press **⌘G**. Holes are cut out, solids are joined |
 | Edit the mesh | Press **Tab** (or double-click a shape). **1 / 2 / 3** choose vertices / edges / faces. **Shift+E** extrude, **I** inset, **⌘B** bevel, **⌘R** loop cut (then click an edge) |
 | Tweak the last action | After extrude, inset, bevel, etc. a small panel appears bottom-left: change the numbers and the result updates |
 | Undo | **⌘Z** (redo: **⇧⌘Z**). The full history is in **Scene › History** |
 | See it nicely | Shading buttons at the top: Wireframe, Solid, Material, **Rendered** (soft shadows and reflections) |
+| Look inside | **View › Section view** (**⌥X**) cuts everything open along X, Y or Z; drag the slider to move the cut |
 | 3D print | **File › Print check** (closed surface, size vs. your printer bed, weight), then **Export** STL or 3MF |
 | Sculpt | Select a shape, click **Sculpt** at the top. Paint on it with the brushes at the bottom (**1–7** switch brush, **[ ]** brush size, **X** mirror). **Add detail** makes strokes smoother |
 | 3D text | Click **Text** in the Shapes panel, then type your words on the right |
@@ -65,7 +67,7 @@ developer the first time: right-click the app › **Open** › **Open**.)
 | Make a video | Click **● Video** on the timeline: record the animation, or a turntable that spins the camera around your model |
 | All shortcuts | **⌘/** |
 
-## What's inside (v0.3)
+## What's inside (v0.4)
 
 - **Viewport:** orbit/pan/zoom-to-cursor, single or four-view layout (Top/Front/Right/Perspective),
   perspective/orthographic, smart grid, print-bed outline, X-ray, size label, measuring tool.
@@ -93,21 +95,28 @@ developer the first time: right-click the app › **Open** › **Open**.)
 - **Animation:** timeline with play/pause, keyframes (K / Alt+K), auto-key, drag keys to retime,
   smooth easing, frame range and FPS. Saved in the project file.
 - **Video:** record the animation or a 360° turntable to a WebM video.
+- **Snap to surface:** shapes climb onto other shapes while you drag them, and new shapes dropped
+  onto a side or slanted face stand on that face.
+- **SVG import:** open or drop an `.svg` (logo, outline, icon) and it becomes a 5 mm-thick solid,
+  60 mm across. Holes inside letters/shapes are kept.
+- **Hollow for printing:** *Object › Hollow for printing* (or the button in Print check) keeps an
+  even wall (2 mm by default) and can add a drain hole for resin printers. Saves material.
+- **Section view:** cut models open along X/Y/Z to check walls and insides.
 
 ## Roadmap
 
 Next up (roughly in order):
 
-Done so far: sculpting basics, 3D text, animation timeline + video recording.
+Done so far: sculpting basics, 3D text, animation timeline + video recording, snap-to-surface,
+SVG import, hollow for printing, section view.
 
 Next up (roughly in order):
 
-1. Snap-to-surface placement (drop a shape onto the face of another, like Tinkercad's workplane)
-2. SVG import and extrude (logos, outlines)
-3. "Hollow for printing" tool and wall-thickness check
-4. Custom shape library (save your own parts)
-5. Animation curves editor, camera animation, rendering image sequences
-6. WebGPU path-traced final renders
+1. Custom shape library (save your own parts and reuse them)
+2. Animation curves editor, camera animation, rendering image sequences
+3. Movable workplane (set the grid onto any face and build from there)
+4. Wall-thickness heat map in Print check
+5. WebGPU path-traced final renders
 
 ## Decisions I made (and why)
 
@@ -118,6 +127,8 @@ Next up (roughly in order):
 - **Rendered mode** is high-quality real-time (shadows, reflections, ambient occlusion). I tried a
   GPU path tracer, but the WebGL version no longer works with current three.js; a WebGPU path
   tracer is on the roadmap.
+- **Hollow** uses an "even thickness" offset (exact on flat faces and box corners). Very thin or
+  detailed parts can self-intersect when hollowed; use the Section view to check.
 - **Animation** keys whole-object transforms (position, rotation, scale) with smooth ease-in/out.
   Auto-key only records for objects that already have a key, so normal modelling never creates
   keys by surprise. Videos are WebM because the app can record them without extra tools.

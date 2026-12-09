@@ -2,6 +2,7 @@
 // "Keyboard shortcuts" help dialog.
 import { insertKey, deleteKey } from '../core/anim';
 import { goToFrame } from './Timeline';
+import { toggleSection } from './Panels';
 import { useApp } from '../core/store';
 import * as Ops from '../core/ops';
 import * as A from './actions';
@@ -64,6 +65,7 @@ export const SHORTCUTS: Shortcut[] = [
   { group: 'Mesh editing', keys: 'P', label: 'Separate selection', when: 'edit' },
   { group: 'Mesh editing', keys: 'Shift+N', label: 'Recalculate normals', when: 'edit' },
   { group: 'Mesh editing', keys: 'Alt+click edge', label: 'Select edge loop', when: 'edit' },
+  { group: 'View', keys: 'Alt+X', label: 'Section view (cut models open)' },
   { group: 'Animation', keys: 'Space', label: 'Play / pause' },
   { group: 'Animation', keys: 'K', label: 'Insert keyframe for selection' },
   { group: 'Animation', keys: 'Alt+K', label: 'Delete keyframe at current frame' },
@@ -121,6 +123,7 @@ export function handleKey(e: KeyboardEvent) {
 
   if (e.altKey) {
     if (e.code === 'KeyZ') { s.set({ xray: !s.xray }); return handled(); }
+    if (e.code === 'KeyX') { toggleSection(); return handled(); }
     if (e.code === 'KeyH') { A.hideSelected(true); return handled(); }
     if (e.code === 'KeyM' && edit) { runOp(Ops.mergeCenter); return handled(); }
     if (e.code === 'KeyK' && !edit && s.selected.length) { runOp(deleteKey, { ids: s.selected, frame: s.frame }); return handled(); }

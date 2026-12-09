@@ -11,7 +11,7 @@ import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
 import { useApp, AppState, EditSel, emptyEditSel, DocDraft as DocDraftCls } from '../core/store';
-import { Doc, SceneObject, Material } from '../core/doc';
+import { Doc, SceneObject, Material, descendants } from '../core/doc';
 import { MeshData, triangulate, buildEdges, edgeKey, edgeFromKey, vget, transformMesh, bounds, faceCenter } from '../core/mesh';
 import { evaluated, evaluatedWorld } from '../core/evaluate';
 import { localMatrix, setWorld, worldMatrix } from '../core/xform';
@@ -29,6 +29,7 @@ interface Entry {
   obj: THREE.Object3D;
   mesh?: THREE.Mesh;
   outline?: THREE.LineSegments;
+  cap?: THREE.Mesh;
   geoSrc?: MeshData;
   geoKey?: string;
   matKey?: string;
@@ -89,6 +90,7 @@ export class Engine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1;
     this.renderer.shadowMap.enabled = true;
+    this.renderer.localClippingEnabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.autoClear = false;
     this.canvas = this.renderer.domElement;
@@ -278,11 +280,53 @@ export class Engine {
       this.syncBed(s);
     }
     if (!prev || prev.measure !== s.measure) this.syncMeasure(s);
+    if (!prev || prev.section !== s.section) this.syncSection(s);
     if (!prev || prev.doc !== s.doc || prev.mode !== s.mode || prev.active !== s.active || prev.shading !== s.shading) this.syncSculpt(s);
     this.invalidate();
   }
 
+  // ------------------------------------------------------------ section view
+  /** cutting plane for the section view (shared by every model material) */
+  readonly clipPlane = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+  private clipOn = false;
+  private capMats = new Map<string, THREE.Material>();
+
+  private syncSection(s: AppState) {
+    const sec = s.section;
+    const on = !!sec;
+    if (sec) {
+      const n = new THREE.Vector3(sec.axis === 'x' ? 1 : 0, sec.axis === 'y' ? 1 : 0, sec.axis === 'z' ? 1 : 0);
+      // keep the part below `pos` (or above when flipped)
+      if (sec.flip) this.clipPlane.set(n, -sec.pos);
+      else this.clipPlane.set(n.negate(), sec.pos);
+    }
+    if (on !== this.clipOn) {
+      this.clipOn = on;
+      const all = [...this.materials.values(), ...this.capMats.values()];
+      for (const m of all) { m.clippingPlanes = on ? [this.clipPlane] : null; m.needsUpdate = true; }
+      if (this.lastState) this.syncScene(this.lastState);
+    }
+    this.invalidate();
+  }
+
+  private capFor(color: string): THREE.Material {
+    let m = this.capMats.get(color);
+    if (!m) {
+      const c = new THREE.Color(color).multiplyScalar(0.6);
+      m = new THREE.MeshBasicMaterial({ color: c, side: THREE.BackSide, clippingPlanes: [this.clipPlane] });
+      this.capMats.set(color, m);
+    }
+    return m;
+  }
+
   private matFor(doc: Doc, o: SceneObject, shading: AppState['shading']): THREE.Material {
+    const mat = this.matForRaw(doc, o, shading);
+    const want = this.clipOn ? 1 : 0;
+    if ((mat.clippingPlanes?.length ?? 0) !== want) { mat.clippingPlanes = this.clipOn ? [this.clipPlane] : null; mat.needsUpdate = true; }
+    return mat;
+  }
+
+  private matForRaw(doc: Doc, o: SceneObject, shading: AppState['shading']): THREE.Material {
     const m: Material | undefined = o.material ? doc.materials[o.material] : undefined;
     const color = m?.color ?? '#9aa3ae';
     if (o.hole) {
@@ -384,6 +428,14 @@ export class Engine {
         }
         e.mesh.material = this.matFor(doc, o, s.shading);
         e.mesh.castShadow = !o.hole;
+        // section view: back faces seen through the cut are drawn flat, so solids look filled
+        const wantCap = this.clipOn && !o.hole && s.shading !== 'wire' && e.mesh.visible;
+        if (wantCap) {
+          if (!e.cap) { e.cap = new THREE.Mesh(e.mesh.geometry); e.cap.raycast = () => {}; e.obj.add(e.cap); }
+          e.cap.geometry = e.mesh.geometry;
+          e.cap.material = this.capFor((o.material && doc.materials[o.material]?.color) || '#9aa3ae');
+          e.cap.visible = true;
+        } else if (e.cap) e.cap.visible = false;
         e.mesh.visible = !(s.mode === 'sculpt' && s.active === id);
         const isSel = selected.has(id);
         const isEditing = s.mode === 'edit' && s.active === id;
@@ -817,7 +869,8 @@ export class Engine {
     }
   };
 
-  private planeDrag: { id: string; z: number; start: THREE.Vector3; worlds: Map<string, THREE.Matrix4>; active: boolean; delta?: THREE.Vector3 } | null = null;
+  private planeDrag: { id: string; z: number; start: THREE.Vector3; worlds: Map<string, THREE.Matrix4>; active: boolean; delta?: THREE.Vector3;
+    minZ?: number; exclude?: Set<string>; resting?: boolean } | null = null;
 
   private planePoint(e: { clientX: number; clientY: number }, z: number): THREE.Vector3 | null {
     const rc = this.rayFrom(e);
@@ -838,17 +891,39 @@ export class Engine {
       }
       pd.active = true;
       this.gizmo.getHelper().visible = false;
+      // remember the bottom of what we drag, and whether it sits on another object,
+      // so it can climb onto (or step off) other shapes like on a workplane
+      const box = new THREE.Box3();
+      pd.exclude = new Set();
+      for (const id of pd.worlds.keys()) {
+        const en = this.entries.get(id);
+        if (en) box.expandByObject(en.obj);
+        pd.exclude.add(id);
+        for (const c of descendants(s.doc, id)) pd.exclude.add(c);
+      }
+      pd.minZ = box.isEmpty() ? 0 : box.min.z;
+      if (pd.minZ > 0.01) {
+        const c = box.getCenter(new THREE.Vector3());
+        const down = new THREE.Raycaster(new THREE.Vector3(c.x, c.y, pd.minZ + 0.01), new THREE.Vector3(0, 0, -1));
+        const under = this.pickObject(down, pd.exclude);
+        pd.resting = !!under && Math.abs(under.point.z - pd.minZ) < 0.5;
+      }
     }
-    const p = this.planePoint(e, pd.z);
+    // snap to surface: over the top of another object, sit on it; stepping off a stack lands on the workplane
+    const under = e.altKey ? null : this.pickObject(this.rayFrom(e), pd.exclude);
+    const climbing = !!(under && under.normal && under.normal.z > 0.7);
+    const p = climbing ? under!.point.clone() : this.planePoint(e, pd.z);
     if (!p) return;
     const d = p.sub(pd.start);
-    d.z = 0;
     const snap = s.snapOn ? s.doc.settings.snap : 0;
     if (snap > 0) { d.x = Math.round(d.x / snap) * snap; d.y = Math.round(d.y / snap) * snap; }
     // Shift locks to the main axis of motion
     if (e.shiftKey) { if (Math.abs(d.x) > Math.abs(d.y)) d.y = 0; else d.x = 0; }
+    if (climbing) d.z = under!.point.z - (pd.minZ ?? 0);
+    else if (pd.resting && !e.altKey) d.z = -(pd.minZ ?? 0);
+    else d.z = 0;
     pd.delta = d;
-    const T = new THREE.Matrix4().makeTranslation(d.x, d.y, 0);
+    const T = new THREE.Matrix4().makeTranslation(d.x, d.y, d.z);
     for (const [id, w] of pd.worlds) {
       const en = this.entries.get(id);
       if (!en) continue;
@@ -857,7 +932,7 @@ export class Engine {
       en.obj.matrixWorldNeedsUpdate = true;
     }
     this.root.updateMatrixWorld(true);
-    useApp.getState().set({ message: `Move  X ${d.x.toFixed(2)}  Y ${d.y.toFixed(2)} mm  (Shift: lock axis)`, messageAt: Date.now() });
+    useApp.getState().set({ message: `Move  X ${d.x.toFixed(2)}  Y ${d.y.toFixed(2)}${d.z ? `  Z ${d.z.toFixed(2)}` : ''} mm  (Shift: lock axis, Alt: don't climb)`, messageAt: Date.now() });
     this.invalidate();
   }
 
@@ -868,7 +943,7 @@ export class Engine {
     const s = useApp.getState();
     const d = pd.delta ?? new THREE.Vector3();
     if (d.lengthSq() < 1e-12) { this.syncScene(s); this.syncGizmo(s); return; }
-    const T = new THREE.Matrix4().makeTranslation(d.x, d.y, 0);
+    const T = new THREE.Matrix4().makeTranslation(d.x, d.y, d.z);
     const ids: string[] = [], ts: any[] = [];
     for (const [id, w] of pd.worlds) { ids.push(id); ts.push(setWorld(s.doc, s.doc.objects[id], T.clone().multiply(w))); }
     s.runOp({ ...Ops.setTransform, label: 'Move' }, { ids, t: ts });
@@ -982,9 +1057,10 @@ export class Engine {
     }
   };
 
-  private pickObject(rc: THREE.Raycaster): { id: string; point: THREE.Vector3; face?: number; normal?: THREE.Vector3 } | null {
+  private pickObject(rc: THREE.Raycaster, exclude?: Set<string>): { id: string; point: THREE.Vector3; face?: number; normal?: THREE.Vector3 } | null {
     const targets: THREE.Object3D[] = [];
-    for (const [, e] of this.entries) {
+    for (const [id, e] of this.entries) {
+      if (exclude?.has(id)) continue;
       if (!e.obj.visible || e.obj.userData.locked && false) continue;
       if (e.mesh && isVisible(e.obj)) targets.push(e.mesh);
       if (e.helper && isVisible(e.obj)) e.helper.traverse((c) => { if (c.userData.pickable) targets.push(c); });
@@ -1217,18 +1293,25 @@ export class Engine {
     if (!kind) return;
     e.preventDefault();
     const at = this.dropPoint(e);
-    if (kind === 'text') useApp.getState().runOp(Ops.addText, { at: [at.x, at.y, at.z] });
-    else useApp.getState().runOp(Ops.addPrimitive, { kind, at: [at.x, at.y, at.z] });
+    const n = this.lastDropNormal;
+    const normal = n ? [n.x, n.y, n.z] as [number, number, number] : undefined;
+    if (kind === 'text') useApp.getState().runOp(Ops.addText, { at: [at.x, at.y, at.z], normal });
+    else useApp.getState().runOp(Ops.addPrimitive, { kind, at: [at.x, at.y, at.z], normal });
   };
+
+  /** surface normal of the last drop target when it is a side or slanted face (null = upright) */
+  lastDropNormal: THREE.Vector3 | null = null;
 
   dropPoint(e: { clientX: number; clientY: number }): THREE.Vector3 {
     const s = useApp.getState();
+    this.lastDropNormal = null;
     const vi = this.viewAt(e.clientX, e.clientY);
     const rc = this.rayFrom(e, vi);
     const hit = this.pickObject(rc);
     const snap = s.snapOn ? s.doc.settings.snap : 0;
     const sn = (x: number) => (snap > 0 ? Math.round(x / snap) * snap : x);
-    if (hit && hit.normal && hit.normal.z > 0.7) return new THREE.Vector3(sn(hit.point.x), sn(hit.point.y), hit.point.z);
+    if (hit && hit.normal && hit.normal.z > 0.999) return new THREE.Vector3(sn(hit.point.x), sn(hit.point.y), hit.point.z);
+    if (hit && hit.normal) { this.lastDropNormal = hit.normal.clone().normalize(); return hit.point.clone(); }
     const p = new THREE.Vector3();
     if (rc.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), p)) return new THREE.Vector3(sn(p.x), sn(p.y), 0);
     return new THREE.Vector3(0, 0, 0);

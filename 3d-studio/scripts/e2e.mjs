@@ -128,6 +128,42 @@ try {
   // box select everything
   await page.mouse.move(250, 70); await page.mouse.down(); await page.mouse.move(1270, 920, { steps: 5 }); await page.mouse.up();
   check(await S(() => window.__facet.store.getState().selected.length >= 3), 'box select picks several objects');
+  // snap to surface: drag a cylinder onto a box, it sits on top; drag it off, it lands on the workplane
+  const ss = await S(() => {
+    const { store, engine: e } = window.__facet;
+    const st = store.getState();
+    const ops = window.__facet.ops;
+    st.runOp(ops.addPrimitive, { kind: 'box', at: [300, 300, 0] });
+    const boxId = store.getState().active;
+    st.runOp(ops.addPrimitive, { kind: 'cylinder', at: [360, 300, 0], params: { r: 5, h: 10 } });
+    const cylId = store.getState().active;
+    store.getState().select([boxId, cylId]);
+    e.frameSelection();
+    store.getState().select([cylId]);
+    store.getState().set({ tool: 'select' });
+    return { boxId, cylId };
+  });
+  await page.waitForTimeout(400);
+  const sp = await S(({ boxId, cylId }) => {
+    const { store, engine: e } = window.__facet;
+    const d = store.getState().doc;
+    const r = e.canvas.getBoundingClientRect();
+    const P = (o, dz) => { const v = e.pivot.position.clone().set(o.t.p[0], o.t.p[1], o.t.p[2] + dz); const q = e.projectToScreen(v); return { x: r.left + q.x, y: r.top + q.y }; };
+    return { cyl: P(d.objects[cylId], 0), box: P(d.objects[boxId], 10), empty: P(d.objects[cylId], -5) };
+  }, ss);
+  await page.mouse.move(sp.cyl.x, sp.cyl.y); await page.mouse.down(); await page.mouse.move(sp.box.x, sp.box.y, { steps: 8 }); await page.mouse.up();
+  const climb = await S(({ boxId, cylId }) => {
+    const d = window.__facet.store.getState().doc;
+    const zs = (o, f) => f(...o.mesh.v.filter((_, i) => i % 3 === 2)) + o.t.p[2];
+    return { bottom: zs(d.objects[cylId], Math.min), top: zs(d.objects[boxId], Math.max) };
+  }, ss);
+  check(Math.abs(climb.bottom - climb.top) < 0.2, `shape dragged onto another sits on its top (${climb.bottom.toFixed(2)} vs ${climb.top})`);
+  const cyl2 = await S(({ cylId }) => { const { store, engine: e } = window.__facet; const o = store.getState().doc.objects[cylId]; const r = e.canvas.getBoundingClientRect(); const q = e.projectToScreen(e.pivot.position.clone().set(...o.t.p)); return { x: r.left + q.x, y: r.top + q.y }; }, ss);
+  await page.mouse.move(cyl2.x, cyl2.y); await page.mouse.down(); await page.mouse.move(sp.empty.x, sp.empty.y, { steps: 8 }); await page.mouse.up();
+  const off = await S(({ cylId }) => { const o = window.__facet.store.getState().doc.objects[cylId]; return Math.min(...o.mesh.v.filter((_, i) => i % 3 === 2)) + o.t.p[2]; }, ss);
+  check(Math.abs(off) < 0.01, `dragging it off lands it back on the workplane (bottom z ${off.toFixed(2)})`);
+  await shot('06b-snap-surface');
+
 
   // file formats round trip inside the page (3MF needs the browser's XML parser)
   const rt = await S(async () => {
@@ -146,6 +182,19 @@ try {
     return out;
   });
   check(rt.stl >= 1 && rt.obj >= 3 && rt['3mf'] >= 3 && rt.glb >= 3 && rt.ply >= 1 && rt.project, `export/import round trip ${JSON.stringify(rt)}`);
+  // SVG import: a ring (circle with a hole) and a filled square become one closed solid
+  const svg = await S(async () => {
+    const { formats } = window.__facet;
+    const text = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100"><path fill="#000" fill-rule="evenodd" d="M50 10 A40 40 0 1 1 49.9 10 Z M50 30 A20 20 0 1 0 50.1 30 Z"/><rect x="120" y="20" width="60" height="60" fill="red"/><path d="M0 0 L10 10" stroke="#000" fill="none"/></svg>`;
+    const res = await formats.importFile('logo.svg', new TextEncoder().encode(text).buffer);
+    const m = res.objects[0].mesh;
+    const cnt = new Map();
+    for (const f of m.f) for (let i = 0; i < f.length; i++) { const a = f[i], b = f[(i + 1) % f.length]; const k = a < b ? a + '_' + b : b + '_' + a; cnt.set(k, (cnt.get(k) || 0) + 1); }
+    let open = 0; for (const c of cnt.values()) if (c !== 2) open++;
+    let minX = Infinity, maxX = -Infinity; for (let i = 0; i < m.v.length; i += 3) { minX = Math.min(minX, m.v[i]); maxX = Math.max(maxX, m.v[i]); }
+    return { n: res.objects.length, faces: m.f.length, open, width: maxX - minX };
+  });
+  check(svg.n === 1 && svg.faces > 40 && svg.open === 0 && Math.abs(svg.width - 60) < 0.5, `SVG import makes a closed extruded solid ${JSON.stringify(svg)}`);
 
   // sculpting: add a sphere, sculpt a stroke across it
   await page.keyboard.press('Escape');
@@ -205,6 +254,24 @@ try {
   await S(() => window.__facet.store.getState().set({ layout: 'quad' }));
   await shot('09-quad');
   await S(() => window.__facet.store.getState().set({ layout: 'single', shading: 'solid' }));
+
+  // hollow + section view: a hollowed box cut in half shows its walls
+  const hol = await S(() => {
+    const { store, ops } = window.__facet;
+    store.getState().runOp(ops.addPrimitive, { kind: 'box', at: [0, 0, 0], params: { w: 40, d: 40, h: 40 } });
+    const id = store.getState().active;
+    store.getState().runOp(ops.hollow, { thickness: 3, drain: 6 });
+    const o = store.getState().doc.objects[id];
+    window.__facet.engine.frameSelection();
+    return { label: store.getState().history.at(-1).label, faces: o.mesh.f.length, x: o.t.p[0] };
+  });
+  check(hol.label === 'Hollow' && hol.faces > 12, `hollow makes an inner wall + drain hole (${hol.faces} faces)`);
+  await page.keyboard.press('Alt+KeyX');
+  await S((x) => { const s = window.__facet.store.getState(); s.set({ section: { ...s.section, axis: 'y', pos: 0, flip: true } }); s.select([]); }, hol.x);
+  await page.waitForTimeout(300);
+  check(await page.isVisible('.sectionbar'), 'section view bar shows');
+  await shot('09b-section');
+  await page.click('.sectionbar button:has-text("Done")');
 
   // export / print check dialogs
   await S(() => window.__facet.store.getState().set({ dialog: 'printCheck' }));

@@ -15,7 +15,7 @@ import * as M from './meshops';
 import { csg, BoolOp } from './csg';
 import { evaluated, evaluatedWorld } from './evaluate';
 import { worldMatrix, setWorld, localMatrix, decompose } from './xform';
-import { defaultModifier, ModifierType } from './modifiers';
+import { defaultModifier, ModifierType, solidify } from './modifiers';
 import { textMesh, TextParams } from './text';
 
 export const uid = (prefix = 'o') => `${prefix}_${nanoid(8)}`;
@@ -69,15 +69,25 @@ function freeSpot(doc: Doc, mesh: MeshData, hh: number): Vec3 {
   return [0, 0, hh];
 }
 
-export const addPrimitive: OpDef<{ kind: PrimitiveKind; at?: Vec3; params?: Record<string, number> }> = {
+/** Place an object with half-height hh on a surface point: upright, or tilted to stand on a face normal. */
+function placeOn(t: Transform, at: Vec3, hh: number, normal?: Vec3) {
+  if (!normal || normal[2] > 0.999) { t.p = [at[0], at[1], at[2] + hh]; return; }
+  const n = new THREE.Vector3(...normal).normalize();
+  const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), n);
+  const eu = new THREE.Euler().setFromQuaternion(q, 'XYZ');
+  t.r = [eu.x, eu.y, eu.z].map((a) => Math.round(THREE.MathUtils.radToDeg(a) * 1000) / 1000) as Vec3;
+  t.p = [at[0] + n.x * hh, at[1] + n.y * hh, at[2] + n.z * hh];
+}
+
+export const addPrimitive: OpDef<{ kind: PrimitiveKind; at?: Vec3; normal?: Vec3; params?: Record<string, number> }> = {
   label: 'Add shape',
-  apply: (doc, { kind, at, params }) => {
+  apply: (doc, { kind, at, normal, params }) => {
     const d = new DocDraft(doc);
     const p = { ...PRIMITIVES[kind].defaults, ...(params || {}) };
     const mesh = buildPrimitive(kind, p);
     const t = identity();
     const hh = primitiveHalfHeight(kind, p);
-    t.p = at ? [at[0], at[1], at[2] + hh] : freeSpot(doc, mesh, hh);
+    if (at) placeOn(t, at, hh, normal); else t.p = freeSpot(doc, mesh, hh);
     const o = meshObject(uniqueName(doc, PRIMITIVES[kind].label), mesh, t);
     o.prim = { kind, params: p };
     o.smooth = ['sphere', 'cylinder', 'cone', 'torus', 'tube', 'icosphere', 'roundedBox', 'heart'].includes(kind);
@@ -102,14 +112,14 @@ export const setPrimParams: OpDef<{ id: string; params: Record<string, number> }
   },
 };
 
-export const addText: OpDef<{ text?: string; at?: Vec3 }> = {
+export const addText: OpDef<{ text?: string; at?: Vec3; normal?: Vec3 }> = {
   label: 'Add text',
-  apply: (doc, { text, at }) => {
+  apply: (doc, { text, at, normal }) => {
     const d = new DocDraft(doc);
     const tp: TextParams = { text: text ?? 'Hello', font: 'Helvetica', bold: true, italic: false, size: 20, depth: 5, spacing: 0 };
     const mesh = textMesh(tp);
     const t = identity();
-    t.p = at ? [at[0], at[1], at[2] + tp.depth / 2] : freeSpot(doc, mesh, tp.depth / 2);
+    if (at) placeOn(t, at, tp.depth / 2, normal); else t.p = freeSpot(doc, mesh, tp.depth / 2);
     const o = meshObject(uniqueName(doc, 'Text'), mesh, t);
     o.text = tp;
     o.material = colorMaterial(d, Object.keys(doc.objects).length);
@@ -229,6 +239,41 @@ export const patchObjects: OpDef<{ ids: string[]; patch: Partial<SceneObject> }>
     const d = new DocDraft(doc);
     for (const id of ids) if (d.doc.objects[id]) Object.assign(d.obj(id), patch);
     return { doc: d.doc };
+  },
+};
+
+/** Hollow out solid objects for 3D printing: keep a wall of `thickness` mm, optionally
+ *  with a drain hole through the bottom (for resin printers). Modifiers are applied first. */
+export const hollow: OpDef<{ thickness: number; drain: number }> = {
+  label: 'Hollow',
+  params: [
+    { key: 'thickness', label: 'Wall', unit: 'mm', min: 0.2, max: 100, step: 0.5 },
+    { key: 'drain', label: 'Drain hole Ø', unit: 'mm', min: 0, max: 100, step: 0.5 },
+  ],
+  apply: (doc, { thickness, drain }, ctx) => {
+    const ids = (ctx?.selected ?? []).filter((id) => doc.objects[id]?.kind === 'mesh' && !doc.objects[id].hole);
+    if (!ids.length) return null;
+    const d = new DocDraft(doc);
+    let skipped = 0;
+    for (const id of ids) {
+      const base = evaluated(doc, id);
+      if (M.findBoundaryLoops(base).length) { skipped++; continue; }
+      const b = bounds(base);
+      const minSide = Math.min(b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]);
+      if (thickness * 2 >= minSide) { skipped++; continue; }
+      let m = solidify(base, thickness);
+      if (drain > 0) {
+        const h = thickness * 2 + 2;
+        const cyl = transformMesh(buildPrimitive('cylinder', { r: drain / 2, h, n: 32 }),
+          new THREE.Matrix4().makeTranslation((b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, b.min[2] + h / 2 - 1).elements);
+        m = csg(m, cyl, 'subtract');
+      }
+      const w = d.obj(id);
+      d.setMesh(id, m);
+      w.modifiers = [];
+    }
+    if (skipped === ids.length) return { doc, message: 'Hollow needs a closed solid that is thicker than two walls' } as any;
+    return { doc: d.doc, message: skipped ? `Hollowed ${ids.length - skipped}, skipped ${skipped} (open or too thin)` : undefined } as any;
   },
 };
 

@@ -72,6 +72,8 @@ export interface AppState {
   dialog: null | 'export' | 'shortcuts' | 'printCheck' | 'about' | 'settings' | 'video';
   autoKey: boolean;
   timelineOpen: boolean;
+  /** section view: cut the models with a plane to look inside */
+  section: { axis: 'x' | 'y' | 'z'; pos: number; flip: boolean } | null;
   rightTab: 'object' | 'modifiers' | 'material' | 'scene';
   brush: import('../viewport/sculpt').BrushSettings;
   libraryOpen: boolean;
@@ -146,6 +148,7 @@ export const useApp = create<AppState>((set, get) => ({
   brush: { type: 'draw', radius: 60, strength: 0.5, invert: false, symmetryX: false },
   autoKey: true,
   timelineOpen: true,
+  section: null,
 
   commit: (label, doc, extra) => {
     const s = get();
@@ -167,6 +170,7 @@ export const useApp = create<AppState>((set, get) => ({
     let out: OpOutput | null = null;
     try { out = def.apply(s.doc, params, ctx); } catch (e) { console.error(e); get().toast(`${def.label} failed: ${(e as Error).message}`); return false; }
     if (!out) return false;
+    if (out.doc === s.doc) { if (out.message) get().toast(out.message); return false; }
     const base = s.doc;
     get().commit(def.label, out.doc, {
       ...(out.selected ? { selected: out.selected } : {}),

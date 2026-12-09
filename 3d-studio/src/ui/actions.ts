@@ -54,7 +54,7 @@ export async function saveProject(as = false) {
 }
 
 export async function importModels() {
-  const files = await openFiles([{ name: '3D models', extensions: ['stl', 'obj', 'glb', 'gltf', '3mf', 'ply'] }], true);
+  const files = await openFiles([{ name: '3D models', extensions: ['stl', 'obj', 'glb', 'gltf', '3mf', 'ply', 'svg'] }], true);
   for (const f of files) await importData(f.name, f.data);
 }
 

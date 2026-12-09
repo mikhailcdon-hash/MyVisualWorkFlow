@@ -168,16 +168,49 @@ export function applyModifier(m: MeshData, mod: Modifier, ctx: ModifierContext =
 }
 
 /** Give a surface thickness: offset a copy inward and join the open edges. */
+/** Offset direction for each vertex so that every adjacent face moves by exactly 1
+ *  (least squares over the distinct face normals; exact at box corners and edges). */
+export function evenOffsetDirs(m: MeshData): Vec3[] {
+  const n = vcount(m);
+  const normals: Vec3[][] = Array.from({ length: n }, () => []);
+  for (const f of m.f) {
+    const fn = norm(faceNormal(m, f));
+    if (!isFinite(fn[0]) || (fn[0] === 0 && fn[1] === 0 && fn[2] === 0)) continue;
+    for (const vi of f) {
+      const list = normals[vi];
+      if (!list.some((q) => q[0] * fn[0] + q[1] * fn[1] + q[2] * fn[2] > 0.9999)) list.push(fn);
+    }
+  }
+  return normals.map((list) => {
+    if (!list.length) return [0, 0, 0] as Vec3;
+    const A = [1e-7, 0, 0, 0, 1e-7, 0, 0, 0, 1e-7];
+    const b: Vec3 = [0, 0, 0];
+    for (const q of list) {
+      for (let r = 0; r < 3; r++) { b[r] += q[r]; for (let c = 0; c < 3; c++) A[r * 3 + c] += q[r] * q[c]; }
+    }
+    const det = A[0] * (A[4] * A[8] - A[5] * A[7]) - A[1] * (A[3] * A[8] - A[5] * A[6]) + A[2] * (A[3] * A[7] - A[4] * A[6]);
+    let o: Vec3;
+    if (Math.abs(det) < 1e-16) o = norm(b);
+    else {
+      const inv = [
+        A[4] * A[8] - A[5] * A[7], A[2] * A[7] - A[1] * A[8], A[1] * A[5] - A[2] * A[4],
+        A[5] * A[6] - A[3] * A[8], A[0] * A[8] - A[2] * A[6], A[2] * A[3] - A[0] * A[5],
+        A[3] * A[7] - A[4] * A[6], A[1] * A[6] - A[0] * A[7], A[0] * A[4] - A[1] * A[3],
+      ].map((x) => x / det);
+      o = [inv[0] * b[0] + inv[1] * b[1] + inv[2] * b[2], inv[3] * b[0] + inv[4] * b[1] + inv[5] * b[2], inv[6] * b[0] + inv[7] * b[1] + inv[8] * b[2]];
+    }
+    const L = Math.hypot(o[0], o[1], o[2]);
+    if (L > 3) o = scale(o, 3 / L);
+    return o;
+  });
+}
+
 export function solidify(m: MeshData, thickness: number): MeshData {
   const n = vcount(m);
-  const vn: Vec3[] = Array.from({ length: n }, () => [0, 0, 0] as Vec3);
-  for (const f of m.f) {
-    const fn = faceNormal(m, f);
-    for (const vi of f) vn[vi] = add(vn[vi], fn);
-  }
+  const dirs = evenOffsetDirs(m);
   const inner: number[] = [];
   for (let i = 0; i < n; i++) {
-    const p = add(vget(m, i), scale(norm(vn[i]), -thickness));
+    const p = add(vget(m, i), scale(dirs[i], -thickness));
     inner.push(p[0], p[1], p[2]);
   }
   const back = flipFaces({ v: inner, f: m.f });

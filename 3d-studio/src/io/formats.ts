@@ -358,6 +358,10 @@ export async function importFile(name: string, data: ArrayBuffer): Promise<Impor
   else if (ext === 'glb' || ext === 'gltf') for (const it of await readGLTF(data)) addColored(it.name, it.mesh, it.color, it.metalness, it.roughness);
   else if (ext === '3mf') for (const it of read3MF(data)) addColored(it.name, it.mesh, it.color);
   else if (ext === 'ply') addColored(base, await readPLY(data));
+  else if (ext === 'svg') {
+    const { svgMesh } = await import('./svg');
+    addColored(base, svgMesh(strFromU8(new Uint8Array(data))), '#e8eaef');
+  }
   else throw new Error(`Unsupported file type: .${ext}`);
   return { objects, materials };
 }

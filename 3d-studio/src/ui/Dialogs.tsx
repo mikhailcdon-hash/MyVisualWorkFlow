@@ -101,6 +101,8 @@ function PrintCheckDialog() {
       <div className="modal-foot">
         {report.some((r) => r.floating || r.belowPlate) && <button onClick={() => { useApp.getState().runOp(Ops.dropToFloor, {}); }}>Drop selected to plate</button>}
         {fixable && <button onClick={() => fixAll()}>Try automatic repair</button>}
+        <button title="Save material: keep a 2 mm wall and empty the inside (adjust wall and drain hole afterwards)"
+          onClick={() => { useApp.getState().runOp(Ops.hollow, { thickness: 2, drain: 0 }); useApp.getState().set({ dialog: null }); }}>Hollow selected</button>
         <span className="spacer" />
         <button className="primary" onClick={() => useApp.getState().set({ dialog: 'export' })}>Continue to export</button>
       </div>

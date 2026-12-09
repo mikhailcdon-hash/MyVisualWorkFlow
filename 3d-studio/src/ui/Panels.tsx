@@ -1,6 +1,8 @@
 // Left side (tools + shape library), outliner, adjust-last-operation panel,
 // navigation widget and status bar.
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { bounds } from '../core/mesh';
+import { evaluatedWorld } from '../core/evaluate';
 import { useApp, Tool } from '../core/store';
 import * as Ops from '../core/ops';
 import { PRIMITIVES, PrimitiveKind } from '../core/primitives';
@@ -109,6 +111,53 @@ export function SculptBar() {
       <span className="val" title="More vertices = finer detail">{verts.toLocaleString()} verts</span>
       <button className="btn" onClick={() => addSculptDetail(true)} title="Subdivide and smooth: more detail, rounder shape">Add detail</button>
       <button className="btn" onClick={() => addSculptDetail(false)} title="Subdivide without changing the shape">Add detail (keep shape)</button>
+    </div>
+  );
+}
+
+/** Scene bounds along an axis (visible meshes), for the section slider. */
+function sceneRange(doc: any, axis: 'x' | 'y' | 'z'): [number, number] {
+  const i = axis === 'x' ? 0 : axis === 'y' ? 1 : 2;
+  let lo = Infinity, hi = -Infinity;
+  for (const id of Object.keys(doc.objects)) {
+    const o = doc.objects[id];
+    if (!o.mesh || !o.visible) continue;
+    const b = bounds(evaluatedWorld(doc, id));
+    lo = Math.min(lo, b.min[i]); hi = Math.max(hi, b.max[i]);
+  }
+  return isFinite(lo) ? [lo, hi] : [-50, 50];
+}
+
+export function toggleSection() {
+  const s = useApp.getState();
+  if (s.section) { s.set({ section: null }); return; }
+  const [lo, hi] = sceneRange(s.doc, 'x');
+  s.set({ section: { axis: 'x', pos: Math.round(((lo + hi) / 2) * 10) / 10, flip: false } });
+  s.toast('Section view: the models are cut open so you can see inside');
+}
+
+export function SectionBar() {
+  const sec = useApp((s) => s.section);
+  const doc = useApp((s) => s.doc);
+  const mode = useApp((s) => s.mode);
+  const range = useMemo(() => (sec ? sceneRange(doc, sec.axis) : [0, 0]), [doc, sec?.axis]);
+  if (!sec || mode === 'sculpt') return null;
+  const set = (p: Partial<NonNullable<typeof sec>>) => {
+    const next = { ...sec, ...p };
+    if (p.axis && p.axis !== sec.axis) { const [lo, hi] = sceneRange(doc, p.axis); next.pos = Math.round(((lo + hi) / 2) * 10) / 10; }
+    useApp.getState().set({ section: next });
+  };
+  const [lo, hi] = range;
+  return (
+    <div className="sculptbar sectionbar">
+      <b>Section</b>
+      <div className="seg">
+        {(['x', 'y', 'z'] as const).map((a) => <button key={a} className={sec.axis === a ? 'on' : ''} onClick={() => set({ axis: a })}>{a.toUpperCase()}</button>)}
+      </div>
+      <input type="range" min={lo - 0.01} max={hi + 0.01} step={Math.max(0.1, (hi - lo) / 400)} value={sec.pos} onChange={(e) => set({ pos: +e.target.value })} style={{ width: 200 }} />
+      <span className="val">{sec.pos.toFixed(1)} mm</span>
+      <button className="btn" onClick={() => set({ flip: !sec.flip })} title="Show the other side">Flip</button>
+      <button className="btn" onClick={() => useApp.getState().set({ section: null })}>Done</button>
     </div>
   );
 }

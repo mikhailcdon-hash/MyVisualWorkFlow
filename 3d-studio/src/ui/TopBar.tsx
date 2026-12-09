@@ -4,7 +4,7 @@ import { useApp } from '../core/store';
 import * as Ops from '../core/ops';
 import { Icon } from './icons';
 import * as A from './actions';
-import { armLoopCut } from './Panels';
+import { armLoopCut, toggleSection } from './Panels';
 import { isMac, desktop } from '../io/platform';
 import { PrimitiveKind, PRIMITIVES } from '../core/primitives';
 import { ModifierType, MODIFIER_LABELS } from '../core/modifiers';
@@ -120,6 +120,7 @@ export function TopBar() {
     { label: 'Mirror Z', run: run(Ops.mirrorObjects, { axis: 2 }) },
     '-',
     { label: 'Drop to workplane', key: 'D', run: run(Ops.dropToFloor) },
+    { label: 'Hollow for printing…', run: () => useApp.getState().runOp(Ops.hollow, { thickness: 2, drain: 0 }) },
     { label: 'Apply rotation & scale', key: `${M}T`, run: run(Ops.applyTransform) },
     { label: 'Origin to centre', run: run(Ops.originToGeometry, { base: false }) },
     { label: 'Origin to bottom centre', run: run(Ops.originToGeometry, { base: true }) },
@@ -170,6 +171,7 @@ export function TopBar() {
     { label: 'Single / quad view', key: `${M}\\`, run: () => set({ layout: layout === 'quad' ? 'single' : 'quad' }) },
     { label: 'X-ray', key: 'Alt+Z', run: () => set({ xray: !xray }) },
     { label: 'Toggle grid', run: () => set({ showGrid: !useApp.getState().showGrid }) },
+    { label: 'Section view (cut open)', key: 'Alt+X', run: () => toggleSection() },
     { label: 'Toggle timeline', run: () => set({ timelineOpen: !useApp.getState().timelineOpen }) },
     { label: 'Toggle print bed', run: () => set({ showBed: !useApp.getState().showBed }) },
   ];
