@@ -1,0 +1,133 @@
+// Export ("Deliver") pipeline.
+//
+// The renderer draws every frame with the exact same WebGL engine used for the
+// preview (so what you see is what you get), reads the pixels back and streams
+// them here as raw RGBA. We pipe them into ffmpeg, which also mixes all audio
+// clips straight from the source files and muxes everything into the output.
+const { spawn } = require('child_process');
+const { ffmpegPath } = require('./ffmpeg-paths.cjs');
+
+let job = null;
+
+function atempoChain(speed) {
+  // atempo accepts 0.5..2.0 per instance on older builds, so chain them
+  const parts = [];
+  let s = speed;
+  while (s > 2.0) { parts.push('atempo=2.0'); s /= 2.0; }
+  while (s < 0.5) { parts.push('atempo=0.5'); s /= 0.5; }
+  if (Math.abs(s - 1) > 1e-3) parts.push(`atempo=${s.toFixed(5)}`);
+  return parts;
+}
+
+function videoCodecArgs(s) {
+  const crf = { high: 16, medium: 21, low: 27 }[s.quality] ?? 18;
+  switch (s.codec) {
+    case 'h264_hw':
+      return ['-c:v', 'h264_videotoolbox', '-b:v', `${s.bitrateMbps || 20}M`, '-pix_fmt', 'yuv420p'];
+    case 'hevc':
+      return ['-c:v', 'libx265', '-preset', 'medium', '-crf', String(crf + 2), '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1'];
+    case 'hevc_hw':
+      return ['-c:v', 'hevc_videotoolbox', '-b:v', `${s.bitrateMbps || 16}M`, '-pix_fmt', 'yuv420p', '-tag:v', 'hvc1'];
+    case 'prores':
+      return ['-c:v', 'prores_ks', '-profile:v', '3', '-pix_fmt', 'yuv422p10le', '-vendor', 'apl0'];
+    case 'vp9':
+      return ['-c:v', 'libvpx-vp9', '-crf', String(crf + 10), '-b:v', '0', '-pix_fmt', 'yuv420p', '-row-mt', '1'];
+    case 'h264':
+    default:
+      return ['-c:v', 'libx264', '-preset', s.preset || 'medium', '-crf', String(crf), '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
+  }
+}
+
+function audioCodecArgs(s) {
+  if (s.codec === 'prores') return ['-c:a', 'pcm_s16le'];
+  if (s.codec === 'vp9') return ['-c:a', 'libopus', '-b:a', '192k'];
+  return ['-c:a', 'aac', '-b:a', `${s.audioBitrate || 320}k`];
+}
+
+function buildArgs(s) {
+  const args = ['-y', '-v', 'error', '-stats',
+    '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${s.width}x${s.height}`, '-r', String(s.fps), '-i', 'pipe:0'];
+  const files = [];
+  const clips = s.audioClips || [];
+  for (const c of clips) if (!files.includes(c.file)) files.push(c.file);
+  for (const f of files) args.push('-i', f);
+
+  const filters = [`[0:v]vflip,format=${s.codec === 'prores' ? 'yuv422p10le' : 'yuv420p'}[vout]`];
+  const labels = [];
+  clips.forEach((c, i) => {
+    const idx = files.indexOf(c.file) + 1;
+    const speed = c.speed || 1;
+    const srcEnd = c.in + c.duration * speed;
+    const chain = [
+      `atrim=start=${c.in.toFixed(4)}:end=${srcEnd.toFixed(4)}`,
+      'asetpts=PTS-STARTPTS',
+      'aformat=sample_rates=48000:channel_layouts=stereo',
+      ...atempoChain(speed),
+      `volume=${(c.volume ?? 1).toFixed(4)}`,
+    ];
+    if (c.pan && Math.abs(c.pan) > 0.01) {
+      const l = Math.min(1, 1 - c.pan).toFixed(3);
+      const r = Math.min(1, 1 + c.pan).toFixed(3);
+      chain.push(`pan=stereo|c0=${l}*c0|c1=${r}*c1`);
+    }
+    if (c.fadeIn > 0) chain.push(`afade=t=in:st=0:d=${c.fadeIn.toFixed(4)}`);
+    if (c.fadeOut > 0) chain.push(`afade=t=out:st=${Math.max(0, c.duration - c.fadeOut).toFixed(4)}:d=${c.fadeOut.toFixed(4)}`);
+    const delay = Math.max(0, Math.round(c.start * 1000));
+    chain.push(`adelay=${delay}:all=1`);
+    filters.push(`[${idx}:a]${chain.join(',')}[a${i}]`);
+    labels.push(`[a${i}]`);
+  });
+  const total = s.duration.toFixed(4);
+  if (labels.length) {
+    filters.push(`${labels.join('')}amix=inputs=${labels.length}:normalize=0:dropout_transition=0,volume=${(s.masterVolume ?? 1).toFixed(4)},alimiter=limit=0.98,apad,atrim=0:${total}[aout]`);
+  } else {
+    filters.push(`anullsrc=r=48000:cl=stereo,atrim=0:${total}[aout]`);
+  }
+  args.push('-filter_complex', filters.join(';'), '-map', '[vout]', '-map', '[aout]');
+  args.push(...videoCodecArgs(s), ...audioCodecArgs(s), '-r', String(s.fps), '-t', total, s.outPath);
+  return args;
+}
+
+function start(settings) {
+  if (job) throw new Error('An export is already running');
+  const args = buildArgs(settings);
+  const proc = spawn(ffmpegPath, args, { windowsHide: true });
+  let log = '';
+  const done = new Promise((resolve, reject) => {
+    proc.on('error', reject);
+    proc.on('close', (code) => {
+      job = null;
+      if (code === 0) resolve({ ok: true, outPath: settings.outPath });
+      else reject(new Error(`ffmpeg failed (${code}): ${log.slice(-2000)}`));
+    });
+  });
+  proc.stderr.on('data', (d) => { log += d.toString(); if (log.length > 100000) log = log.slice(-50000); });
+  proc.stdin.on('error', () => { /* reported via close */ });
+  job = { proc, done, settings };
+  done.catch(() => {});
+  return { args };
+}
+
+async function frame(data) {
+  if (!job) throw new Error('No export running');
+  const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  if (!job.proc.stdin.write(buf)) {
+    await new Promise((r) => job.proc.stdin.once('drain', r));
+  }
+}
+
+async function finish() {
+  if (!job) throw new Error('No export running');
+  const j = job;
+  j.proc.stdin.end();
+  return j.done;
+}
+
+function cancel() {
+  if (!job) return;
+  try { job.proc.stdin.destroy(); } catch (_) {}
+  try { job.proc.kill('SIGKILL'); } catch (_) {}
+  job = null;
+}
+
+module.exports = { start, frame, finish, cancel, buildArgs };

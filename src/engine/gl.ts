@@ -1,0 +1,417 @@
+// WebGL2 compositor + color engine.
+//
+// Every visible clip is drawn as a textured quad into an offscreen framebuffer
+// ("accumulator") at project resolution. The fragment shader applies the full
+// primary grade (exposure, white balance, lift/gamma/gain, contrast, saturation,
+// hue, 3D LUT, vignette) per clip, and transitions are expressed as per-layer
+// masks/fades. Adjustment clips re-grade everything beneath them.
+// The same engine renders preview frames and export frames, so exports match.
+import type { BlendMode, ColorGrade, Transform } from '../types';
+import { getLut, type Lut3D } from './lut';
+
+export type LayerSource =
+  | { kind: 'element'; el: TexImageSource; w: number; h: number }
+  | { kind: 'pixels'; data: Uint8Array; w: number; h: number };
+
+export interface Layer {
+  key: string; // texture cache key (usually clip id)
+  source: LayerSource | null; // null = adjustment layer
+  dirty: boolean; // re-upload texture this frame
+  transform: Transform;
+  grade: ColorGrade;
+  opacity: number;
+  blend: BlendMode;
+  fadeColor?: [number, number, number, number]; // rgb + amount (dip to color)
+  wipe?: [number, number, number, number]; // visible rect in normalized output coords (x0,y0,x1,y1), y down
+  circle?: number; // radius (normalized to diagonal) of iris reveal
+  offset?: [number, number]; // extra translation in project px (slides)
+  scaleMul?: number; // extra scale (zoom transition)
+  fill?: boolean; // stretch to fill instead of fit (titles, solids)
+}
+
+const VS = `#version 300 es
+in vec2 a_pos; in vec2 a_uv;
+uniform vec2 u_res;
+out vec2 v_uv; out vec2 v_out;
+void main(){
+  v_uv = a_uv;
+  v_out = a_pos / u_res;            // 0..1, y down
+  vec2 c = v_out * 2.0 - 1.0;
+  gl_Position = vec4(c.x, -c.y, 0.0, 1.0);
+}`;
+
+const FS = `#version 300 es
+precision highp float;
+precision highp sampler3D;
+in vec2 v_uv; in vec2 v_out;
+out vec4 o;
+uniform sampler2D u_tex;
+uniform sampler3D u_lut;
+uniform float u_hasLut, u_lutMix, u_lutSize;
+uniform vec4 u_lift, u_gamma, u_gain, u_offset;
+uniform float u_exposure, u_contrast, u_pivot, u_sat, u_temp, u_tint, u_hue, u_high, u_shad, u_vig, u_bypass;
+uniform float u_opacity;
+uniform vec4 u_fade;
+uniform vec4 u_wipe;
+uniform float u_circle;
+uniform vec2 u_res;
+uniform float u_flipY;
+
+const vec3 W709 = vec3(0.2126, 0.7152, 0.0722);
+
+vec3 hueRotate(vec3 c, float deg){
+  float a = radians(deg);
+  float cs = cos(a), sn = sin(a);
+  mat3 toYIQ = mat3(0.299, 0.596, 0.211, 0.587, -0.274, -0.523, 0.114, -0.322, 0.312);
+  mat3 toRGB = mat3(1.0, 1.0, 1.0, 0.956, -0.272, -1.106, 0.621, -0.647, 1.703);
+  vec3 yiq = toYIQ * c;
+  yiq.yz = mat2(cs, sn, -sn, cs) * yiq.yz;
+  return toRGB * yiq;
+}
+
+vec3 grade(vec3 c){
+  if (u_bypass > 0.5) return c;
+  c *= exp2(u_exposure);
+  c *= vec3(1.0 + 0.25 * u_temp + 0.05 * u_tint, 1.0 - 0.15 * u_tint, 1.0 - 0.25 * u_temp + 0.05 * u_tint);
+  c += u_offset.rgb + u_offset.a;
+  vec3 gain = max(vec3(0.0), 1.0 + u_gain.rgb + u_gain.a);
+  vec3 lift = u_lift.rgb + u_lift.a;
+  c = c * gain + lift * (1.0 - c);
+  vec3 gexp = exp2(-(u_gamma.rgb + u_gamma.a) * 1.2);
+  c = sign(c) * pow(abs(c), gexp);
+  float l = dot(c, W709);
+  c += u_shad * 0.35 * pow(clamp(1.0 - l, 0.0, 1.0), 3.0);
+  c += u_high * 0.35 * pow(clamp(l, 0.0, 1.0), 3.0);
+  c = (c - u_pivot) * u_contrast + u_pivot;
+  l = dot(c, W709);
+  c = mix(vec3(l), c, u_sat);
+  if (abs(u_hue) > 0.01) c = hueRotate(c, u_hue);
+  c = clamp(c, 0.0, 1.0);
+  if (u_hasLut > 0.5) {
+    vec3 uvw = c * ((u_lutSize - 1.0) / u_lutSize) + 0.5 / u_lutSize;
+    c = mix(c, texture(u_lut, uvw).rgb, u_lutMix);
+  }
+  if (u_vig > 0.0) {
+    vec2 d = (v_out - 0.5) * vec2(u_res.x / u_res.y, 1.0);
+    float v = smoothstep(0.35, 1.05, length(d) * 1.25);
+    c *= 1.0 - u_vig * v;
+  }
+  return c;
+}
+
+void main(){
+  if (v_out.x < u_wipe.x || v_out.y < u_wipe.y || v_out.x > u_wipe.z || v_out.y > u_wipe.w) discard;
+  if (u_circle >= 0.0) {
+    vec2 d = (v_out - 0.5) * vec2(u_res.x / u_res.y, 1.0);
+    if (length(d) > u_circle) discard;
+  }
+  vec2 uv = v_uv;
+  if (u_flipY > 0.5) uv.y = 1.0 - uv.y;
+  vec4 t = texture(u_tex, uv);
+  vec3 c = t.a > 0.0 ? t.rgb / t.a : vec3(0.0);
+  c = grade(c);
+  c = mix(c, u_fade.rgb, u_fade.a);
+  float a = t.a * u_opacity;
+  o = vec4(c * a, a);
+}`;
+
+const BLIT_FS = `#version 300 es
+precision highp float;
+in vec2 v_uv; out vec4 o;
+uniform sampler2D u_tex;
+void main(){ vec4 c = texture(u_tex, vec2(v_uv.x, 1.0 - v_uv.y)); o = vec4(c.rgb + (1.0 - c.a) * 0.0, 1.0); }`;
+
+function compile(gl: WebGL2RenderingContext, vs: string, fs: string) {
+  const mk = (type: number, src: string) => {
+    const s = gl.createShader(type)!;
+    gl.shaderSource(s, src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) || 'shader error');
+    return s;
+  };
+  const p = gl.createProgram()!;
+  gl.attachShader(p, mk(gl.VERTEX_SHADER, vs));
+  gl.attachShader(p, mk(gl.FRAGMENT_SHADER, fs));
+  gl.bindAttribLocation(p, 0, 'a_pos');
+  gl.bindAttribLocation(p, 1, 'a_uv');
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p) || 'link error');
+  const uniforms: Record<string, WebGLUniformLocation | null> = {};
+  const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) {
+    const info = gl.getActiveUniform(p, i)!;
+    uniforms[info.name] = gl.getUniformLocation(p, info.name);
+  }
+  return { p, u: uniforms };
+}
+
+interface Target { fb: WebGLFramebuffer; tex: WebGLTexture; w: number; h: number }
+
+export class GLRenderer {
+  gl: WebGL2RenderingContext;
+  private prog: ReturnType<typeof compile>;
+  private blit: ReturnType<typeof compile>;
+  private vbo: WebGLBuffer;
+  private textures = new Map<string, { tex: WebGLTexture; w: number; h: number; used: number }>();
+  private lutTex = new Map<string, WebGLTexture>();
+  private dummyLut: WebGLTexture;
+  private targets: Target[] = [];
+  private frameNo = 0;
+  width = 0; // project resolution
+  height = 0;
+  pixelW = 0; // actual render resolution
+  pixelH = 0;
+
+  constructor(public canvas: HTMLCanvasElement) {
+    const gl = canvas.getContext('webgl2', { premultipliedAlpha: true, alpha: false, antialias: false, preserveDrawingBuffer: true });
+    if (!gl) throw new Error('WebGL2 is not available');
+    this.gl = gl;
+    this.prog = compile(gl, VS, FS);
+    this.blit = compile(gl, VS, BLIT_FS);
+    this.vbo = gl.createBuffer()!;
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+    gl.enableVertexAttribArray(0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 16, 0);
+    gl.vertexAttribPointer(1, 2, gl.FLOAT, false, 16, 8);
+    this.dummyLut = gl.createTexture()!;
+    gl.bindTexture(gl.TEXTURE_3D, this.dummyLut);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+  }
+
+  resize(projectW: number, projectH: number, scale: number) {
+    const pw = Math.max(2, Math.round(projectW * scale));
+    const ph = Math.max(2, Math.round(projectH * scale));
+    this.width = projectW;
+    this.height = projectH;
+    if (pw === this.pixelW && ph === this.pixelH) return;
+    this.pixelW = pw;
+    this.pixelH = ph;
+    this.canvas.width = pw;
+    this.canvas.height = ph;
+    const gl = this.gl;
+    for (const t of this.targets) { gl.deleteFramebuffer(t.fb); gl.deleteTexture(t.tex); }
+    this.targets = [0, 1].map(() => {
+      const tex = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, pw, ph, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      const fb = gl.createFramebuffer()!;
+      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+      return { fb, tex, w: pw, h: ph };
+    });
+  }
+
+  private getTexture(key: string, src: LayerSource, upload: boolean) {
+    const gl = this.gl;
+    let entry = this.textures.get(key);
+    if (!entry) {
+      const tex = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      entry = { tex, w: 0, h: 0, used: 0 };
+      this.textures.set(key, entry);
+      upload = true;
+    }
+    entry.used = this.frameNo;
+    gl.bindTexture(gl.TEXTURE_2D, entry.tex);
+    if (upload) {
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      if (src.kind === 'element') {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, src.el);
+      } else {
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, src.w, src.h, 0, gl.RGBA, gl.UNSIGNED_BYTE, src.data);
+      }
+      entry.w = src.w;
+      entry.h = src.h;
+    }
+    return entry;
+  }
+
+  private getLutTexture(id: string | null): { tex: WebGLTexture; lut?: Lut3D } {
+    if (!id) return { tex: this.dummyLut };
+    const lut = getLut(id);
+    if (!lut) return { tex: this.dummyLut };
+    let tex = this.lutTex.get(id);
+    const gl = this.gl;
+    if (!tex) {
+      tex = gl.createTexture()!;
+      gl.bindTexture(gl.TEXTURE_3D, tex);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_3D, gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE);
+      gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA16F, lut.size, lut.size, lut.size, 0, gl.RGBA, gl.FLOAT, lut.data);
+      this.lutTex.set(id, tex);
+    }
+    return { tex, lut };
+  }
+
+  /** Quad corners in project pixel space for a layer, plus UVs (with crop). */
+  private quad(layer: Layer, srcW: number, srcH: number): Float32Array {
+    const W = this.width, H = this.height;
+    const t = layer.transform;
+    let bw: number, bh: number;
+    if (layer.fill) { bw = W; bh = H; } else {
+      const fit = Math.min(W / srcW, H / srcH);
+      bw = srcW * fit; bh = srcH * fit;
+    }
+    const s = t.scale * (layer.scaleMul ?? 1);
+    const hw = (bw * s) / 2, hh = (bh * s) / 2;
+    // crop shrinks the quad and the uv range together
+    const x0 = -hw + 2 * hw * t.cropL, x1 = hw - 2 * hw * t.cropR;
+    const y0 = -hh + 2 * hh * t.cropT, y1 = hh - 2 * hh * t.cropB;
+    let u0 = t.cropL, u1 = 1 - t.cropR, v0 = t.cropT, v1 = 1 - t.cropB;
+    if (t.flipH) [u0, u1] = [u1, u0];
+    if (t.flipV) [v0, v1] = [v1, v0];
+    const rad = (t.rotation * Math.PI) / 180;
+    const cs = Math.cos(rad), sn = Math.sin(rad);
+    const cx = W / 2 + t.x + (layer.offset?.[0] ?? 0);
+    const cy = H / 2 + t.y + (layer.offset?.[1] ?? 0);
+    const pt = (x: number, y: number) => [cx + x * cs - y * sn, cy + x * sn + y * cs];
+    const [ax, ay] = pt(x0, y0), [bx, by] = pt(x1, y0), [cx2, cy2] = pt(x0, y1), [dx, dy] = pt(x1, y1);
+    return new Float32Array([ax, ay, u0, v0, bx, by, u1, v0, cx2, cy2, u0, v1, dx, dy, u1, v1]);
+  }
+
+  private setGradeUniforms(g: ColorGrade, layer: Layer, flipY: boolean) {
+    const gl = this.gl;
+    const u = this.prog.u;
+    gl.uniform4fv(u.u_lift, g.lift);
+    gl.uniform4fv(u.u_gamma, g.gamma);
+    gl.uniform4fv(u.u_gain, g.gain);
+    gl.uniform4fv(u.u_offset, g.offset);
+    gl.uniform1f(u.u_exposure, g.exposure);
+    gl.uniform1f(u.u_contrast, g.contrast);
+    gl.uniform1f(u.u_pivot, g.pivot);
+    gl.uniform1f(u.u_sat, g.saturation);
+    gl.uniform1f(u.u_temp, g.temperature);
+    gl.uniform1f(u.u_tint, g.tint);
+    gl.uniform1f(u.u_hue, g.hue);
+    gl.uniform1f(u.u_high, g.highlights);
+    gl.uniform1f(u.u_shad, g.shadows);
+    gl.uniform1f(u.u_vig, g.vignette);
+    gl.uniform1f(u.u_bypass, g.bypass ? 1 : 0);
+    gl.uniform1f(u.u_opacity, layer.opacity);
+    gl.uniform4fv(u.u_fade, layer.fadeColor ?? [0, 0, 0, 0]);
+    gl.uniform4fv(u.u_wipe, layer.wipe ?? [-1, -1, 2, 2]);
+    gl.uniform1f(u.u_circle, layer.circle ?? -1);
+    gl.uniform2f(u.u_res, this.width, this.height);
+    gl.uniform1f(u.u_flipY, flipY ? 1 : 0);
+    const { tex, lut } = this.getLutTexture(g.bypass ? null : g.lutId);
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_3D, tex);
+    gl.uniform1i(u.u_lut, 1);
+    gl.uniform1f(u.u_hasLut, lut ? 1 : 0);
+    gl.uniform1f(u.u_lutSize, lut ? lut.size : 1);
+    gl.uniform1f(u.u_lutMix, g.lutMix);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(u.u_tex, 0);
+  }
+
+  private setBlend(mode: BlendMode) {
+    const gl = this.gl;
+    gl.enable(gl.BLEND);
+    switch (mode) {
+      case 'add': gl.blendFunc(gl.ONE, gl.ONE); break;
+      case 'screen': gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_COLOR); break;
+      case 'multiply': gl.blendFunc(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA); break;
+      default: gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    }
+  }
+
+  /** Render the layers (bottom first) and present to the canvas. */
+  render(layers: Layer[], bg: [number, number, number] = [0, 0, 0]) {
+    const gl = this.gl;
+    this.frameNo++;
+    let cur = 0;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, this.targets[cur].fb);
+    gl.viewport(0, 0, this.pixelW, this.pixelH);
+    gl.clearColor(bg[0], bg[1], bg[2], 1);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(this.prog.p);
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
+
+    for (const layer of layers) {
+      if (layer.opacity <= 0.0001) continue;
+      if (!layer.source) {
+        // Adjustment layer: grade the accumulated image into the other target
+        const src = this.targets[cur];
+        const dst = this.targets[1 - cur];
+        gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fb);
+        gl.disable(gl.BLEND);
+        // copy the un-graded image first so opacity < 1 / masks blend correctly
+        this.drawFullscreen(src.tex, layer, false);
+        gl.enable(gl.BLEND);
+        this.setBlend('normal');
+        this.drawFullscreen(src.tex, layer, true);
+        cur = 1 - cur;
+        continue;
+      }
+      const tex = this.getTexture(layer.key, layer.source, layer.dirty);
+      this.setGradeUniforms(layer.grade, layer, false);
+      this.setBlend(layer.blend);
+      gl.bindTexture(gl.TEXTURE_2D, tex.tex);
+      gl.bufferData(gl.ARRAY_BUFFER, this.quad(layer, layer.source.w, layer.source.h), gl.DYNAMIC_DRAW);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+
+    // present: draw accumulator to the canvas (flipped back to screen orientation)
+    gl.disable(gl.BLEND);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, this.pixelW, this.pixelH);
+    gl.useProgram(this.blit.p);
+    gl.uniform2f(this.blit.u.u_res, this.width, this.height);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.targets[cur].tex);
+    gl.uniform1i(this.blit.u.u_tex, 0);
+    gl.bufferData(gl.ARRAY_BUFFER, this.fullQuad(), gl.DYNAMIC_DRAW);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    // garbage-collect textures that were not used for a while
+    if (this.frameNo % 120 === 0) {
+      for (const [k, v] of this.textures) if (this.frameNo - v.used > 240) { gl.deleteTexture(v.tex); this.textures.delete(k); }
+    }
+  }
+
+  private fullQuad() {
+    const W = this.width, H = this.height;
+    return new Float32Array([0, 0, 0, 0, W, 0, 1, 0, 0, H, 0, 1, W, H, 1, 1]);
+  }
+
+  private drawFullscreen(tex: WebGLTexture, layer: Layer, graded: boolean) {
+    const gl = this.gl;
+    gl.useProgram(this.prog.p);
+    const neutral: Layer = { ...layer, opacity: 1, wipe: undefined, circle: undefined, fadeColor: undefined };
+    this.setGradeUniforms(graded ? layer.grade : { ...layer.grade, bypass: true }, graded ? layer : neutral, true);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.bufferData(gl.ARRAY_BUFFER, this.fullQuad(), gl.DYNAMIC_DRAW);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+
+  /** Read the presented frame (bottom-up rows, RGBA). */
+  readPixels(out?: Uint8Array) {
+    const gl = this.gl;
+    const buf = out ?? new Uint8Array(this.pixelW * this.pixelH * 4);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.readPixels(0, 0, this.pixelW, this.pixelH, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    return buf;
+  }
+
+  forget(key: string) {
+    const e = this.textures.get(key);
+    if (e) { this.gl.deleteTexture(e.tex); this.textures.delete(key); }
+  }
+
+  dropLut(id: string) {
+    const t = this.lutTex.get(id);
+    if (t) { this.gl.deleteTexture(t); this.lutTex.delete(id); }
+  }
+}

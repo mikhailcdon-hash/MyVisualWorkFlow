@@ -1,0 +1,129 @@
+// Media helpers that run in the main (Node) process: probing files with ffprobe,
+// building thumbnail strips, audio waveforms and playback proxies with ffmpeg.
+const { spawn } = require('child_process');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { ffmpegPath, ffprobePath } = require('./ffmpeg-paths.cjs');
+
+// Codecs Chromium can decode natively. Anything else gets a proxy.
+const PLAYABLE_VIDEO = new Set(['h264', 'hevc', 'vp8', 'vp9', 'av1', 'mjpeg', 'png']);
+const PLAYABLE_AUDIO = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac', 'pcm_s16le', 'pcm_s24le', 'pcm_f32le', 'pcm_s16be', 'pcm_s24be', 'alac']);
+const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']);
+
+function run(bin, args, { onStderr } = {}) {
+  return new Promise((resolve, reject) => {
+    const p = spawn(bin, args, { windowsHide: true });
+    const out = [];
+    let err = '';
+    p.stdout.on('data', (d) => out.push(d));
+    p.stderr.on('data', (d) => { err += d.toString(); if (onStderr) onStderr(d.toString()); if (err.length > 200000) err = err.slice(-100000); });
+    p.on('error', reject);
+    p.on('close', (code) => {
+      if (code === 0) resolve(Buffer.concat(out));
+      else reject(new Error(`${path.basename(bin)} exited with ${code}: ${err.slice(-1500)}`));
+    });
+  });
+}
+
+function parseRate(r) {
+  if (!r || r === '0/0') return 0;
+  const [a, b] = r.split('/').map(Number);
+  return b ? a / b : a;
+}
+
+async function probe(file) {
+  const ext = path.extname(file).toLowerCase();
+  const buf = await run(ffprobePath, ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', file]);
+  const info = JSON.parse(buf.toString());
+  const v = (info.streams || []).find((s) => s.codec_type === 'video' && !(s.disposition && s.disposition.attached_pic));
+  const a = (info.streams || []).find((s) => s.codec_type === 'audio');
+  const isImage = IMAGE_EXT.has(ext);
+  let duration = parseFloat(info.format && info.format.duration) || 0;
+  if (!duration && v && v.duration) duration = parseFloat(v.duration);
+  let width = v ? v.width : 0;
+  let height = v ? v.height : 0;
+  // Respect rotation metadata from phones
+  const rot = v && ((v.tags && Number(v.tags.rotate)) || (v.side_data_list || []).map((s) => s.rotation).find((x) => x != null));
+  if (rot && Math.abs(Number(rot)) % 180 === 90) [width, height] = [height, width];
+  const kind = isImage ? 'image' : v ? 'video' : a ? 'audio' : 'unknown';
+  const videoCodec = v ? v.codec_name : null;
+  const audioCodec = a ? a.codec_name : null;
+  const needsProxy = kind === 'video' && (!PLAYABLE_VIDEO.has(videoCodec) || (a && !PLAYABLE_AUDIO.has(audioCodec)));
+  const needsAudioProxy = kind === 'audio' && !PLAYABLE_AUDIO.has(audioCodec);
+  return {
+    kind,
+    duration: isImage ? 5 : duration,
+    width,
+    height,
+    fps: v ? parseRate(v.avg_frame_rate) || parseRate(v.r_frame_rate) || 30 : 0,
+    videoCodec,
+    audioCodec,
+    hasAudio: !!a,
+    sampleRate: a ? Number(a.sample_rate) : 0,
+    channels: a ? a.channels : 0,
+    size: Number(info.format && info.format.size) || 0,
+    needsProxy: needsProxy || needsAudioProxy,
+  };
+}
+
+function cacheKey(file, extra = '') {
+  let stamp = '';
+  try { const st = fs.statSync(file); stamp = `${st.size}-${st.mtimeMs}`; } catch (_) {}
+  return crypto.createHash('sha1').update(file + stamp + extra).digest('hex').slice(0, 16);
+}
+
+// One horizontal JPEG strip of `count` frames, each `w` pixels wide.
+async function thumbnails(cacheDir, file, duration, count = 12, w = 160) {
+  const out = path.join(cacheDir, `thumbs-${cacheKey(file, `${count}x${w}`)}.jpg`);
+  if (fs.existsSync(out)) return out;
+  const fps = Math.max(count / Math.max(duration, 0.1), 0.01);
+  const args = ['-v', 'error', '-y'];
+  if (duration > 0 && IMAGE_EXT.has(path.extname(file).toLowerCase()) === false) args.push('-i', file, '-vf', `fps=${fps},scale=${w}:-2,tile=${count}x1`, '-frames:v', '1');
+  else args.push('-i', file, '-vf', `scale=${w}:-2`, '-frames:v', '1');
+  args.push('-q:v', '5', out);
+  await run(ffmpegPath, args);
+  return out;
+}
+
+// Peak amplitudes, 100 per second, as an array of numbers 0..1
+async function waveform(cacheDir, file) {
+  const out = path.join(cacheDir, `wave-${cacheKey(file)}.json`);
+  if (fs.existsSync(out)) return JSON.parse(fs.readFileSync(out, 'utf8'));
+  const rate = 8000;
+  const buf = await run(ffmpegPath, ['-v', 'error', '-i', file, '-vn', '-ac', '1', '-ar', String(rate), '-f', 's16le', '-']);
+  const samples = new Int16Array(buf.buffer, buf.byteOffset, Math.floor(buf.length / 2));
+  const per = rate / 100;
+  const peaks = [];
+  for (let i = 0; i < samples.length; i += per) {
+    let m = 0;
+    const end = Math.min(i + per, samples.length);
+    for (let j = i; j < end; j++) { const v = Math.abs(samples[j]); if (v > m) m = v; }
+    peaks.push(Math.round((m / 32768) * 1000) / 1000);
+  }
+  fs.writeFileSync(out, JSON.stringify(peaks));
+  return peaks;
+}
+
+// Make an H.264/AAC proxy for formats Chromium can't play (ProRes, DNxHD, etc).
+async function makeProxy(cacheDir, file, duration, onProgress) {
+  const out = path.join(cacheDir, `proxy-${cacheKey(file)}.mp4`);
+  if (fs.existsSync(out)) return out;
+  const tmp = out + '.part.mp4';
+  await run(ffmpegPath, [
+    '-v', 'error', '-stats', '-y', '-i', file,
+    '-map', '0:v:0?', '-map', '0:a:0?',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-g', '15',
+    '-vf', "scale='min(1920,iw)':-2",
+    '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', tmp,
+  ], {
+    onStderr: (s) => {
+      const m = /time=(\d+):(\d+):(\d+\.?\d*)/.exec(s);
+      if (m && onProgress && duration) onProgress(Math.min(1, (+m[1] * 3600 + +m[2] * 60 + +m[3]) / duration));
+    },
+  });
+  fs.renameSync(tmp, out);
+  return out;
+}
+
+module.exports = { probe, thumbnails, waveform, makeProxy, run };

@@ -1,0 +1,38 @@
+// Safe bridge between the UI and the main process.
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
+
+const invoke = (ch) => (...args) => ipcRenderer.invoke(ch, ...args);
+
+contextBridge.exposeInMainWorld('api', {
+  info: invoke('app:info'),
+  openMediaDialog: invoke('dialog:openMedia'),
+  openLutDialog: invoke('dialog:openLut'),
+  saveExportDialog: invoke('dialog:saveExport'),
+  saveProject: invoke('project:save'),
+  openProject: invoke('project:open'),
+  autosave: invoke('project:autosave'),
+  loadAutosave: invoke('project:loadAutosave'),
+  exists: invoke('fs:exists'),
+  probe: invoke('media:probe'),
+  thumbnails: invoke('media:thumbnails'),
+  waveform: invoke('media:waveform'),
+  proxy: invoke('media:proxy'),
+  exportStart: invoke('export:start'),
+  exportFrame: invoke('export:frame'),
+  exportFinish: invoke('export:finish'),
+  exportCancel: invoke('export:cancel'),
+  decoderOpen: invoke('decoder:open'),
+  decoderRead: invoke('decoder:read'),
+  decoderClose: invoke('decoder:close'),
+  readText: invoke('fs:readText'),
+  reveal: invoke('shell:reveal'),
+  confirmClose: invoke('app:confirmClose'),
+  pathForFile: (file) => webUtils.getPathForFile(file),
+  on: (channel, fn) => {
+    const allowed = ['menu', 'media:proxy-progress', 'app:close-requested'];
+    if (!allowed.includes(channel)) return () => {};
+    const h = (_e, ...args) => fn(...args);
+    ipcRenderer.on(channel, h);
+    return () => ipcRenderer.removeListener(channel, h);
+  },
+});

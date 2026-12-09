@@ -1,0 +1,251 @@
+// Color page: viewer + scopes on top, clip strip, then the primary color wheels
+// (Lift / Gamma / Gain / Offset), primary adjustments and the LUT browser.
+import React, { useEffect, useRef, useState } from 'react';
+import { useStore } from '../store';
+import type { Clip, ColorGrade } from '../types';
+import { api, mediaUrl } from '../api';
+import { defaultGrade, formatTC } from '../model';
+import { builtinLuts, parseCube, registerLut } from '../engine/lut';
+import Viewer from './Viewer';
+import Scopes from './Scopes';
+import Timeline from './Timeline';
+import { Section, Slider } from './ui';
+
+let gradeClipboard: ColorGrade | null = null;
+
+export default function ColorPage() {
+  const sel = useStore((s) => s.selection);
+  const p = useStore((s) => s.project);
+  const vTracks = new Set(p.tracks.filter((t) => t.kind === 'video').map((t) => t.id));
+  const clip = p.clips.find((c) => sel.includes(c.id) && vTracks.has(c.trackId));
+  // Auto-select the clip under the playhead when nothing is selected
+  useEffect(() => {
+    if (clip) return;
+    const s = useStore.getState();
+    const under = s.project.clips.filter((c) => vTracks.has(c.trackId) && c.start <= s.playhead && c.start + c.duration > s.playhead);
+    if (under.length) s.set({ selection: [under[0].id] });
+  }, [clip?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div className="page color-page">
+      <div className="color-top">
+        <Viewer title={clip ? `Grading: ${clip.name}` : 'Select a clip to grade'} />
+        <Scopes />
+      </div>
+      <ClipStrip selectedId={clip?.id} />
+      <div className="color-bottom">
+        {clip ? <GradePanel clip={clip} /> : <div className="empty-hint">Select a video clip in the strip above to start grading.</div>}
+      </div>
+      <div className="color-timeline"><Timeline compact /></div>
+    </div>
+  );
+}
+
+function ClipStrip({ selectedId }: { selectedId?: string }) {
+  const p = useStore((s) => s.project);
+  const vt = new Set(p.tracks.filter((t) => t.kind === 'video').map((t) => t.id));
+  const clips = p.clips.filter((c) => vt.has(c.trackId) && c.kind !== 'title').sort((a, b) => a.start - b.start);
+  return (
+    <div className="clip-strip">
+      {clips.length === 0 && <div className="dim small" style={{ padding: 12 }}>No video clips on the timeline yet.</div>}
+      {clips.map((c, i) => {
+        const m = c.mediaId ? p.media.find((x) => x.id === c.mediaId) : undefined;
+        const graded = JSON.stringify(c.color) !== JSON.stringify({ ...defaultGrade(), pivot: c.color.pivot });
+        return (
+          <div key={c.id} className={`strip-item ${c.id === selectedId ? 'selected' : ''}`}
+            onClick={() => useStore.setState({ selection: [c.id], playhead: c.start + Math.min(c.duration / 2, 1), playing: false })}>
+            <div className="strip-thumb" style={m?.thumbs ? { backgroundImage: `url("${mediaUrl(m.thumbs)}")`, backgroundSize: `${(m.thumbCount || 1) * 100}% 100%` } : { background: c.solidColor || '#333' }} />
+            <div className="strip-label"><span>{String(i + 1).padStart(2, '0')}</span> {formatTC(c.start, p.fps)} {graded && <span className="graded-dot" title="Graded" />}</div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function GradePanel({ clip: c }: { clip: Clip }) {
+  const g = c.color;
+  const up = (patch: Partial<ColorGrade>, live?: boolean) => useStore.getState().updateGrade(c.id, patch, live);
+  return (
+    <div className="grade-panel">
+      <div className="wheels">
+        <ColorWheel label="Lift" value={g.lift} range={0.3} masterRange={0.5} onChange={(v, l) => up({ lift: v }, l)} />
+        <ColorWheel label="Gamma" value={g.gamma} range={0.4} masterRange={1} onChange={(v, l) => up({ gamma: v }, l)} />
+        <ColorWheel label="Gain" value={g.gain} range={0.5} masterRange={1} onChange={(v, l) => up({ gain: v }, l)} />
+        <ColorWheel label="Offset" value={g.offset} range={0.25} masterRange={0.5} onChange={(v, l) => up({ offset: v }, l)} />
+      </div>
+      <div className="primaries">
+        <Section title="Primaries" right={<GradeActions clip={c} />}>
+          <div className="prim-grid">
+            <Slider label="Exposure" value={g.exposure} min={-4} max={4} step={0.01} def={0} format={(v) => `${v > 0 ? '+' : ''}${v.toFixed(2)} EV`} onChange={(v, l) => up({ exposure: v }, l)} />
+            <Slider label="Contrast" value={g.contrast} min={0} max={2} step={0.01} def={1} onChange={(v, l) => up({ contrast: v }, l)} />
+            <Slider label="Pivot" value={g.pivot} min={0} max={1} step={0.005} def={0.435} onChange={(v, l) => up({ pivot: v }, l)} />
+            <Slider label="Saturation" value={g.saturation} min={0} max={2} step={0.01} def={1} format={(v) => `${Math.round(v * 100)}`} onChange={(v, l) => up({ saturation: v }, l)} />
+            <Slider label="Hue" value={g.hue} min={-180} max={180} step={0.5} def={0} unit="°" onChange={(v, l) => up({ hue: v }, l)} />
+            <Slider label="Temperature" value={g.temperature} min={-1} max={1} step={0.01} def={0} onChange={(v, l) => up({ temperature: v }, l)} />
+            <Slider label="Tint" value={g.tint} min={-1} max={1} step={0.01} def={0} onChange={(v, l) => up({ tint: v }, l)} />
+            <Slider label="Highlights" value={g.highlights} min={-1} max={1} step={0.01} def={0} onChange={(v, l) => up({ highlights: v }, l)} />
+            <Slider label="Shadows" value={g.shadows} min={-1} max={1} step={0.01} def={0} onChange={(v, l) => up({ shadows: v }, l)} />
+            <Slider label="Vignette" value={g.vignette} min={0} max={1} step={0.01} def={0} onChange={(v, l) => up({ vignette: v }, l)} />
+          </div>
+        </Section>
+      </div>
+      <LutPanel clip={c} />
+    </div>
+  );
+}
+
+function GradeActions({ clip: c }: { clip: Clip }) {
+  const s = useStore.getState();
+  const [, force] = useState(0);
+  return (
+    <div className="grade-actions">
+      <button className={`small-btn ${c.color.bypass ? 'active' : ''}`} title="Bypass grade (compare before/after)" onClick={() => s.updateGrade(c.id, { bypass: !c.color.bypass })}>Bypass</button>
+      <button className="small-btn" title="Copy this grade" onClick={() => { gradeClipboard = { ...c.color, bypass: false }; force((x) => x + 1); s.toast('Grade copied'); }}>Copy</button>
+      <button className="small-btn" disabled={!gradeClipboard} title="Paste grade onto selected clips" onClick={() => gradeClipboard && s.updateClips(s.selection, () => ({ color: { ...gradeClipboard! } }))}>Paste</button>
+      <button className="small-btn" title="Apply this grade to every video clip" onClick={() => {
+        const vt = new Set(s.project.tracks.filter((t) => t.kind === 'video').map((t) => t.id));
+        s.updateClips(s.project.clips.filter((x) => vt.has(x.trackId) && x.kind === 'media').map((x) => x.id), () => ({ color: { ...c.color } }));
+        s.toast('Grade applied to all video clips', 'success');
+      }}>Apply to all</button>
+      <button className="small-btn" title="Reset grade" onClick={() => s.updateGrade(c.id, defaultGrade())}>Reset</button>
+    </div>
+  );
+}
+
+function LutPanel({ clip: c }: { clip: Clip }) {
+  const luts = useStore((s) => s.project.luts);
+  const all: { id: string; name: string; path?: string }[] = [...builtinLuts, ...luts.filter((l) => !l.builtin)];
+  const up = (patch: Partial<ColorGrade>, live?: boolean) => useStore.getState().updateGrade(c.id, patch, live);
+  const importLut = async () => {
+    try {
+      const files = await api.openLutDialog();
+      for (const f of files) {
+        const id = 'file:' + f.path;
+        registerLut(id, parseCube(f.text));
+        useStore.getState().addLut({ id, name: f.name, path: f.path });
+        up({ lutId: id });
+      }
+    } catch (e: any) {
+      useStore.getState().toast(`LUT error: ${e.message || e}`, 'error');
+    }
+  };
+  return (
+    <div className="lut-panel">
+      <Section title="LUTs" right={<button className="small-btn" onClick={importLut}>Import .cube</button>}>
+        <div className="lut-list">
+          <div className={`lut-item ${!c.color.lutId ? 'active' : ''}`} onClick={() => up({ lutId: null })}>None</div>
+          {all.map((l) => (
+            <div key={l.id} className={`lut-item ${c.color.lutId === l.id ? 'active' : ''}`} onClick={() => up({ lutId: l.id })} title={l.path || 'Built-in look'}>
+              {l.name}
+            </div>
+          ))}
+        </div>
+        {c.color.lutId && <Slider label="LUT mix" value={c.color.lutMix} min={0} max={1} step={0.01} def={1} format={(v) => `${Math.round(v * 100)}%`} onChange={(v, l) => up({ lutMix: v }, l)} />}
+      </Section>
+    </div>
+  );
+}
+
+// ---------- color wheel ----------
+type V4 = [number, number, number, number];
+
+const wheelCache = new Map<number, ImageData>();
+function wheelImage(size: number): ImageData {
+  const cached = wheelCache.get(size);
+  if (cached) return cached;
+  const img = new ImageData(size, size);
+  const r = size / 2;
+  for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+    const dx = (x - r) / r, dy = -(y - r) / r;
+    const m = Math.sqrt(dx * dx + dy * dy);
+    const o = (y * size + x) * 4;
+    if (m > 1) { img.data[o + 3] = 0; continue; }
+    const th = Math.atan2(dy, dx);
+    const rr = Math.cos(th), gg = Math.cos(th - (2 * Math.PI) / 3), bb = Math.cos(th + (2 * Math.PI) / 3);
+    const sat = Math.min(1, m) * 0.55;
+    img.data[o] = 255 * (0.32 + sat * rr * 0.6);
+    img.data[o + 1] = 255 * (0.32 + sat * gg * 0.6);
+    img.data[o + 2] = 255 * (0.32 + sat * bb * 0.6);
+    img.data[o + 3] = m > 0.97 ? 255 * (1 - (m - 0.97) / 0.03) : 255;
+  }
+  wheelCache.set(size, img);
+  return img;
+}
+
+function ColorWheel({ label, value, range, masterRange, onChange }: { label: string; value: V4; range: number; masterRange: number; onChange: (v: V4, live: boolean) => void }) {
+  const size = 150;
+  const ref = useRef<HTMLCanvasElement>(null);
+  const [r, g, b, master] = value;
+  const px = (2 * r - g - b) / 3 / range, py = (g - b) / Math.sqrt(3) / range;
+  useEffect(() => {
+    const ctx = ref.current!.getContext('2d')!;
+    ctx.putImageData(wheelImage(size), 0, 0);
+    ctx.strokeStyle = 'rgba(0,0,0,0.35)';
+    ctx.beginPath(); ctx.moveTo(size / 2, 6); ctx.lineTo(size / 2, size - 6); ctx.moveTo(6, size / 2); ctx.lineTo(size - 6, size / 2); ctx.stroke();
+    const cx = size / 2 + Math.max(-1, Math.min(1, px)) * (size / 2 - 4);
+    const cy = size / 2 - Math.max(-1, Math.min(1, py)) * (size / 2 - 4);
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(cx, cy, 6, 0, Math.PI * 2); ctx.stroke();
+    ctx.lineWidth = 1;
+  }, [px, py]);
+  const fromXY = (x: number, y: number): V4 => {
+    const m = Math.hypot(x, y);
+    if (m > 1) { x /= m; y /= m; }
+    const X = x * range, Y = y * range;
+    // inverse of x=(2r-g-b)/3, y=(g-b)/sqrt3 with r+g+b=0
+    const rr = X, gg = -X / 2 + (Y * Math.sqrt(3)) / 2, bb = -X / 2 - (Y * Math.sqrt(3)) / 2;
+    return [rr, gg, bb, master];
+  };
+  const onDown = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const rect = ref.current!.getBoundingClientRect();
+    const start = { x: e.clientX, y: e.clientY, px, py };
+    let last = value;
+    const move = (ev: PointerEvent) => {
+      const k = ev.altKey ? 0.15 : 1;
+      const nx = start.px + ((ev.clientX - start.x) / (rect.width / 2)) * k;
+      const ny = start.py - ((ev.clientY - start.y) / (rect.height / 2)) * k;
+      last = fromXY(nx, ny);
+      onChange(last, true);
+    };
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); onChange(last, false); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  return (
+    <div className="wheel">
+      <div className="wheel-label">{label}</div>
+      <canvas ref={ref} width={size} height={size} onPointerDown={onDown} onDoubleClick={() => onChange([0, 0, 0, master], false)} title="Drag to tint · Alt = fine · Double-click to reset color" />
+      <div className="wheel-values">
+        <span style={{ color: '#ff7b7b' }}>{r.toFixed(2)}</span>
+        <span style={{ color: '#7bff9b' }}>{g.toFixed(2)}</span>
+        <span style={{ color: '#7bb5ff' }}>{b.toFixed(2)}</span>
+      </div>
+      <MasterWheel value={master} range={masterRange} onChange={(m, l) => onChange([r, g, b, m], l)} />
+    </div>
+  );
+}
+
+/** Horizontal "jog wheel" for the master (luminance) value under each color wheel. */
+function MasterWheel({ value, range, onChange }: { value: number; range: number; onChange: (v: number, live: boolean) => void }) {
+  const onDown = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const sx = e.clientX, sv = value;
+    let last = value;
+    const move = (ev: PointerEvent) => {
+      const k = ev.altKey ? 0.1 : 1;
+      last = Math.max(-range, Math.min(range, sv + ((ev.clientX - sx) / 300) * range * k));
+      onChange(last, true);
+    };
+    const up = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); onChange(last, false); };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  return (
+    <div className="master-wheel" onPointerDown={onDown} onDoubleClick={() => onChange(0, false)} title="Drag left/right · Double-click to reset">
+      <div className="master-ticks" style={{ backgroundPositionX: `${value * 300}px` }} />
+      <span className="master-val">{value >= 0 ? '+' : ''}{value.toFixed(2)}</span>
+    </div>
+  );
+}

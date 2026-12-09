@@ -1,0 +1,162 @@
+// Core data model of a MyVideo project. Everything here is plain JSON so a
+// project can be saved to disk and undo/redo can snapshot it cheaply.
+
+export type TrackKind = 'video' | 'audio';
+
+export interface Track {
+  id: string;
+  kind: TrackKind;
+  name: string;
+  muted: boolean; // video: hidden from output, audio: silent
+  locked: boolean;
+  solo: boolean;
+  volume: number; // audio track fader, linear gain (1 = 0 dB)
+  pan: number; // -1 left .. 1 right
+}
+
+export type MediaKind = 'video' | 'audio' | 'image';
+
+export interface MediaItem {
+  id: string;
+  path: string;
+  name: string;
+  kind: MediaKind;
+  duration: number;
+  width: number;
+  height: number;
+  fps: number;
+  hasAudio: boolean;
+  videoCodec: string | null;
+  audioCodec: string | null;
+  size: number;
+  needsProxy: boolean;
+  proxyPath?: string;
+  thumbs?: string; // path of a horizontal JPEG strip
+  thumbCount?: number;
+  status: 'loading' | 'ready' | 'proxy' | 'missing' | 'error';
+  progress?: number;
+  error?: string;
+}
+
+/** Primary color corrector, modelled on the lift/gamma/gain wheels found in grading suites. */
+export interface ColorGrade {
+  lift: [number, number, number, number]; // r,g,b offsets + master (−1..1, 0 neutral)
+  gamma: [number, number, number, number]; // (−1..1, 0 neutral)
+  gain: [number, number, number, number]; // (−1..1, 0 neutral) -> multiplier 1+x
+  offset: [number, number, number, number];
+  exposure: number; // stops, −4..4
+  contrast: number; // 0..2, 1 neutral
+  pivot: number; // 0..1, 0.435 default
+  saturation: number; // 0..2, 1 neutral
+  temperature: number; // −1..1
+  tint: number; // −1..1
+  hue: number; // degrees −180..180
+  highlights: number; // −1..1
+  shadows: number; // −1..1
+  vignette: number; // 0..1
+  lutId: string | null;
+  lutMix: number; // 0..1
+  bypass: boolean;
+}
+
+export interface Transform {
+  x: number; // offset in project pixels from center
+  y: number;
+  scale: number; // 1 = fit
+  rotation: number; // degrees
+  opacity: number; // 0..1
+  flipH: boolean;
+  flipV: boolean;
+  cropL: number; // fraction 0..0.5
+  cropR: number;
+  cropT: number;
+  cropB: number;
+}
+
+export type TransitionType = 'dissolve' | 'dipBlack' | 'dipWhite' | 'wipeLeft' | 'wipeRight' | 'wipeUp' | 'slideLeft' | 'slideRight' | 'zoom' | 'circle';
+
+export interface Transition {
+  type: TransitionType;
+  duration: number; // seconds
+}
+
+export type TitleAnimation = 'none' | 'fade' | 'slideUp' | 'typewriter' | 'pop';
+
+export interface TitleData {
+  text: string;
+  font: string;
+  size: number; // px at project height 1080
+  color: string;
+  bold: boolean;
+  italic: boolean;
+  align: 'left' | 'center' | 'right';
+  outline: number;
+  outlineColor: string;
+  shadow: number;
+  background: boolean;
+  bgColor: string;
+  bgOpacity: number;
+  posY: number; // 0 top .. 1 bottom (center of text block)
+  animation: TitleAnimation;
+}
+
+export type ClipKind = 'media' | 'title' | 'solid' | 'adjustment';
+
+export type BlendMode = 'normal' | 'add' | 'screen' | 'multiply';
+
+export interface Clip {
+  id: string;
+  trackId: string;
+  kind: ClipKind;
+  mediaId?: string;
+  name: string;
+  start: number; // timeline position (seconds)
+  in: number; // source in point (seconds)
+  duration: number; // length on timeline (seconds)
+  speed: number; // 1 = normal; source advances by speed per timeline second
+  enabled: boolean;
+  linkId?: string; // clips sharing a linkId move together (video + its audio)
+  transform: Transform;
+  blend: BlendMode;
+  color: ColorGrade;
+  volume: number; // clip gain, linear
+  pan: number;
+  fadeIn: number; // seconds (audio fade + video fade from transparent)
+  fadeOut: number;
+  transitionIn?: Transition;
+  title?: TitleData;
+  solidColor?: string;
+  label?: string; // clip color label
+}
+
+export interface Marker {
+  id: string;
+  time: number;
+  color: string;
+  note: string;
+}
+
+export interface LutRef {
+  id: string;
+  name: string;
+  path?: string; // .cube on disk
+  builtin?: boolean;
+}
+
+export interface Project {
+  version: number;
+  name: string;
+  width: number;
+  height: number;
+  fps: number;
+  tracks: Track[];
+  clips: Clip[];
+  media: MediaItem[];
+  luts: LutRef[];
+  markers: Marker[];
+  masterVolume: number;
+}
+
+export type Page = 'edit' | 'color' | 'audio' | 'deliver';
+
+export type Tool = 'select' | 'blade' | 'trim';

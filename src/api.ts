@@ -1,0 +1,74 @@
+// Typed access to the Electron bridge defined in electron/preload.cjs.
+// When the UI runs in a plain browser (e.g. `vite` alone) the bridge is missing,
+// so we expose a stub that explains what's unavailable.
+
+export interface ProbeInfo {
+  kind: 'video' | 'audio' | 'image' | 'unknown';
+  duration: number;
+  width: number;
+  height: number;
+  fps: number;
+  videoCodec: string | null;
+  audioCodec: string | null;
+  hasAudio: boolean;
+  size: number;
+  needsProxy: boolean;
+}
+
+export interface ExportSettings {
+  outPath: string;
+  width: number;
+  height: number;
+  fps: number;
+  duration: number;
+  codec: 'h264' | 'h264_hw' | 'hevc' | 'hevc_hw' | 'prores' | 'vp9';
+  quality: 'high' | 'medium' | 'low';
+  preset?: string;
+  bitrateMbps?: number;
+  audioBitrate?: number;
+  masterVolume: number;
+  audioClips: { file: string; start: number; in: number; duration: number; volume: number; pan: number; fadeIn: number; fadeOut: number; speed: number }[];
+}
+
+export interface Bridge {
+  info(): Promise<{ platform: string; ffmpegPath: string; ffprobePath: string; userData: string; version: string }>;
+  openMediaDialog(): Promise<string[]>;
+  openLutDialog(): Promise<{ path: string; name: string; text: string }[]>;
+  saveExportDialog(suggested: string, ext: string): Promise<string | null>;
+  saveProject(json: string, path: string | null): Promise<string | null>;
+  openProject(): Promise<{ path: string; json: string } | null>;
+  autosave(json: string): Promise<boolean>;
+  loadAutosave(): Promise<string | null>;
+  exists(p: string): Promise<boolean>;
+  probe(p: string): Promise<ProbeInfo>;
+  thumbnails(p: string, duration: number, count: number): Promise<string>;
+  waveform(p: string): Promise<number[]>;
+  proxy(id: string, p: string, duration: number): Promise<string>;
+  exportStart(s: ExportSettings): Promise<{ args: string[] }>;
+  exportFrame(data: Uint8Array): Promise<void>;
+  exportFinish(): Promise<{ ok: boolean; outPath: string }>;
+  exportCancel(): Promise<void>;
+  decoderOpen(id: string, file: string, start: number, speed: number, fps: number, w: number, h: number, frames: number): Promise<void>;
+  decoderRead(id: string): Promise<Uint8Array | null>;
+  decoderClose(id: string): Promise<void>;
+  readText(p: string): Promise<string>;
+  reveal(p: string): Promise<void>;
+  confirmClose(): Promise<void>;
+  pathForFile(f: File): string;
+  on(channel: string, fn: (...args: any[]) => void): () => void;
+}
+
+const w = window as unknown as { api?: Bridge };
+
+const unavailable = () => Promise.reject(new Error('This feature needs the desktop app (run `npm run dev`).'));
+
+export const api: Bridge & { available: boolean } = w.api
+  ? Object.assign(Object.create(null), w.api, { available: true })
+  : (new Proxy({ available: false } as any, {
+      get: (t, k) => (k in t ? t[k] : k === 'on' ? () => () => {} : k === 'pathForFile' ? () => '' : unavailable),
+    }) as any);
+
+/** URL the UI can use in <video>/<img> for a file on disk. */
+export function mediaUrl(path: string) {
+  return `media://file/${encodeURIComponent(path)}`;
+}
