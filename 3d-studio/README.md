@@ -1,0 +1,120 @@
+# Facet Studio
+
+A desktop 3D modeling app for the Mac (it also runs on Windows, Linux and in a browser).
+It mixes two styles of working:
+
+- **Quick design, like building with blocks.** Drag shapes onto the workplane, size them in
+  millimetres, mark some as **holes**, and **Combine** them: solids join together and holes cut
+  out. Great for 3D printing.
+- **Real modeling, like a pro tool.** Switch to **Edit mode** and work on vertices, edges and faces:
+  extrude, inset, bevel, loop cut, subdivide, merge, fill, and more. Add **modifiers** (Subdivision,
+  Mirror, Array, Bevel, live Boolean…) that change the shape without destroying it.
+
+Everything is in **millimetres** with **Z pointing up** (the same as 3D printers and slicers).
+
+---
+
+## Run it on your Mac
+
+You need **Node.js** once (it's the engine that runs the app's tools).
+
+1. Install Node.js 20 or newer from <https://nodejs.org> (pick the "LTS" button), or with
+   Homebrew: `brew install node`.
+2. Open **Terminal** and go to this folder, for example:
+   ```bash
+   cd ~/Downloads/MyVisualWorkFlow/3d-studio
+   ```
+3. Install the app's parts (only needed the first time, takes a minute):
+   ```bash
+   npm install
+   ```
+4. Start the app:
+   ```bash
+   npm start
+   ```
+   A window called **Facet Studio** opens.
+
+**Want a real Mac app you can put in Applications?** Run `npm run dist`. When it finishes, open the
+`release` folder and double-click the `.dmg`. (macOS may say the app is from an unidentified
+developer the first time: right-click the app › **Open** › **Open**.)
+
+**Developer mode** (the app reloads as you change code): `npm run dev`.
+**In a browser instead:** `npm run web` and open <http://localhost:5174>. Saving then downloads files.
+
+---
+
+## The basics (5-minute tour)
+
+| To… | Do this |
+| --- | --- |
+| Add a shape | Click it in the **Shapes** panel, or drag it onto the grid |
+| Look around | **Right-drag** to orbit, **Shift + right-drag** to pan, **scroll** to zoom. On a trackpad: two-finger scroll orbits, Shift + scroll pans, pinch zooms. Or use the round buttons at the top-right of the view |
+| Select | Click. **Shift/⌘-click** adds. **Drag a box** on empty space to select many |
+| Move / rotate / scale | Press **W / E / R** and drag the coloured arrows, rings or boxes. Moves snap to the grid (change the step at the top) |
+| Exact sizes | Type into **Position / Rotation / Size** on the right. You can type maths like `20+5`, `1in` or `3cm`. Drag a number left/right to scrub it |
+| Make a hole | Select a shape and press **Shift+H** (or click **Hole** on the right) |
+| Combine | Select solids and holes, press **⌘G**. Holes are cut out, solids are joined |
+| Edit the mesh | Press **Tab** (or double-click a shape). **1 / 2 / 3** choose vertices / edges / faces. **Shift+E** extrude, **I** inset, **⌘B** bevel, **⌘R** loop cut (then click an edge) |
+| Tweak the last action | After extrude, inset, bevel, etc. a small panel appears bottom-left: change the numbers and the result updates |
+| Undo | **⌘Z** (redo: **⇧⌘Z**). The full history is in **Scene › History** |
+| See it nicely | Shading buttons at the top: Wireframe, Solid, Material, **Rendered** (soft shadows and reflections) |
+| 3D print | **File › Print check** (closed surface, size vs. your printer bed, weight), then **Export** STL or 3MF |
+| All shortcuts | **⌘/** |
+
+## What's inside (v0.1)
+
+- **Viewport:** orbit/pan/zoom-to-cursor, single or four-view layout (Top/Front/Right/Perspective),
+  perspective/orthographic, smart grid, print-bed outline, X-ray, size label, measuring tool.
+- **Shapes:** box, rounded box, cylinder, sphere, geo-sphere, cone, pyramid, wedge, torus, tube,
+  plane, star, heart. Each stays editable (radius, sides…) until you edit its mesh.
+- **Objects:** move/rotate/scale gizmo with snapping, duplicate, group/ungroup, align, mirror,
+  drop to workplane, hide/lock, outliner with drag-to-parent.
+- **Booleans:** Combine (solids + holes), Union, Subtract, Intersect, plus a live Boolean modifier.
+- **Mesh editing:** vertex/edge/face selection (click, box, edge loops, linked, grow, invert),
+  extrude (region or individual), inset (region or individual), bevel (with segments),
+  loop cut (multiple cuts + slide), subdivide, merge, dissolve, fill, separate, flip/recalculate
+  normals, triangulate, smooth.
+- **Modifiers:** Subdivision Surface, Mirror, Array, Radial Array, Solidify, Bevel, Smooth,
+  Boolean, Twist, Taper, Weld, Triangulate. Reorder, toggle, apply.
+- **Materials:** colour, metallic, roughness, clearcoat, glass, opacity, glow, with presets.
+- **Lights & cameras:** point, sun, spot and area lights; cameras with "look through".
+- **Files:** save/open projects (`.facet`), import STL/OBJ/GLB/glTF/3MF/PLY, export
+  STL/OBJ/GLB/3MF/PLY. Drag files onto the window to import.
+- **Print check:** watertight test, inside-out faces, floating/below-plate, fits-bed, volume and
+  PLA weight, one-click repair.
+
+## Roadmap
+
+Next up (roughly in order):
+
+1. Sculpting basics (grab, inflate, smooth brushes)
+2. Animation keyframes and a timeline (move/rotate/scale over time, playback, export frames)
+3. Text shapes, SVG import and extrude
+4. Snap-to-surface placement and a movable workplane (like placing shapes on a slanted face)
+5. More precise CAD-style booleans and a "hollow for printing" tool
+6. Custom shape library (save your own parts)
+7. WebGPU path-traced final renders
+
+## Decisions I made (and why)
+
+- **Name:** *Facet Studio*, an original name; the UI and icons are its own design.
+- **Desktop tech:** Electron + React + TypeScript + three.js. It's the most reliable way to get
+  a fast 3D app that runs on a Mac today and can be packaged as a normal `.app`.
+- **Units/axes:** millimetres and Z-up, because 3D printing is a main goal.
+- **Rendered mode** is high-quality real-time (shadows, reflections, ambient occlusion). I tried a
+  GPU path tracer, but the WebGL version no longer works with current three.js; a WebGPU path
+  tracer is on the roadmap.
+- **Shortcuts** mix common conventions: W/E/R for move/rotate/scale (like many 3D tools), Tab for
+  edit mode, Shift+E to extrude (plain E is rotate).
+
+## For developers
+
+```bash
+npm test            # unit tests (mesh operations, booleans, file formats)
+npm run typecheck   # TypeScript
+npm run build && npm run e2e   # drives the real app in headless Chromium, saves screenshots
+```
+
+Code map: `src/core` (mesh data, operations, modifiers, booleans, document and undo),
+`src/viewport` (three.js view, picking, gizmos), `src/ui` (panels and menus), `src/io` (file
+formats), `electron` (desktop shell).

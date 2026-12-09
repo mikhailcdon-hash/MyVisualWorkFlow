@@ -1,0 +1,16 @@
+import { chromium } from 'playwright-core';
+import { serve } from '../serve.mjs';
+import path from 'path';
+const PORT = 4176;
+const server = await serve(path.resolve('dist'), PORT);
+const browser = await chromium.launch({ executablePath: '/opt/pw-browsers/chromium', args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+const page = await browser.newPage({ viewport: { width: 1200, height: 800 } });
+page.on('console', (m) => console.log('[console]', m.type(), m.text().slice(0, 300)));
+page.on('pageerror', (e) => console.log('[pageerror]', String(e)));
+await page.goto(`http://localhost:${PORT}/`);
+await page.waitForTimeout(1500);
+await page.evaluate(() => window.__facet.store.getState().set({ shading: 'render' }));
+await page.waitForTimeout(15000);
+console.log(await page.evaluate(() => window.__facet.engine.renderSamples));
+await page.screenshot({ path: '/tmp/dbg.png' });
+await browser.close(); server.close();

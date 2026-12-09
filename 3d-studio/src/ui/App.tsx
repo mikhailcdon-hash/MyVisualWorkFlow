@@ -1,0 +1,81 @@
+// Main window layout.
+import React, { useEffect, useRef } from 'react';
+import { Engine } from '../viewport/engine';
+import { useApp } from '../core/store';
+import { TopBar } from './TopBar';
+import { Toolbar, Library, Outliner, AdjustPanel, NavWidget, StatusBar } from './Panels';
+import { Properties } from './Properties';
+import { Dialogs } from './Dialogs';
+import { handleKey } from './shortcuts';
+import * as A from './actions';
+import { desktop } from '../io/platform';
+import { seedWelcomeScene } from './welcome';
+
+export function App() {
+  const vpRef = useRef<HTMLDivElement>(null);
+  const libraryOpen = useApp((s) => s.libraryOpen);
+  useEffect(() => {
+    const engine = new Engine(vpRef.current!);
+    A.setEngine(engine);
+    (window as any).__facet = { engine, store: useApp };
+    seedWelcomeScene();
+    window.addEventListener('keydown', handleKey);
+    // files dropped onto the window are imported
+    const onDragOver = (e: DragEvent) => { if (e.dataTransfer?.types.includes('Files')) e.preventDefault(); };
+    const onDrop = async (e: DragEvent) => {
+      if (!e.dataTransfer?.files.length) return;
+      e.preventDefault();
+      for (const f of [...e.dataTransfer.files]) {
+        if (f.name.toLowerCase().endsWith('.facet')) {
+          const { parseProject } = await import('../io/formats');
+          useApp.getState().loadDoc(parseProject(await f.text()), null);
+        } else await A.importData(f.name, await f.arrayBuffer());
+      }
+    };
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('drop', onDrop);
+    desktop?.onMenu((cmd) => {
+      const s = useApp.getState();
+      const map: Record<string, () => void> = {
+        new: A.newProject, open: A.openProject, save: () => A.saveProject(false), saveAs: () => A.saveProject(true),
+        import: A.importModels, export: () => s.set({ dialog: 'export' }), snapshot: A.saveSnapshot,
+        undo: A.undo, redo: A.redo, duplicate: A.duplicate, selectAll: A.selectAll,
+        quad: () => s.set({ layout: s.layout === 'quad' ? 'single' : 'quad' }), frame: () => engine.frameSelection(),
+        shortcuts: () => s.set({ dialog: 'shortcuts' }), about: () => s.set({ dialog: 'about' }), settings: () => s.set({ rightTab: 'scene' }),
+        requestClose: () => {
+          if (!useApp.getState().dirty || confirm('You have unsaved changes. Quit anyway?')) (window as any).facet.confirmClose();
+        },
+      };
+      map[cmd]?.();
+    });
+    const beforeUnload = (e: BeforeUnloadEvent) => { if (!desktop && useApp.getState().dirty) { e.preventDefault(); } };
+    window.addEventListener('beforeunload', beforeUnload);
+    return () => {
+      window.removeEventListener('keydown', handleKey);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('drop', onDrop);
+      window.removeEventListener('beforeunload', beforeUnload);
+      engine.dispose();
+      A.setEngine(null);
+    };
+  }, []);
+  return (
+    <div className="app">
+      <TopBar />
+      <div className="main">
+        <Toolbar />
+        {libraryOpen && <Library />}
+        <div className="viewport" ref={vpRef}>
+          <NavWidget />
+          <AdjustPanel />
+        </div>
+        <div className="right">
+          <Outliner />
+          <Properties />
+        </div>
+      </div>
+      <StatusBar />
+      <Dialogs />
+    </div>
+  );
+}
