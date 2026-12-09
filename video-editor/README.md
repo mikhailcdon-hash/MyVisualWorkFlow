@@ -156,6 +156,8 @@ scripts/e2e.mjs  automated end-to-end test that drives the real app
 - [x] Hue vs Hue, Hue vs Sat, Hue vs Lum and Lum vs Sat curves (per color node)
 - [x] Animate color grades with keyframes (exposure, contrast, saturation, hue, temperature, tint, lift/gamma/gain master)
 - [x] Track-level audio effects on the mixer: 3-band EQ, compressor, high-pass filter (preview and export)
+- [x] Generate optimized media on demand (right-click in the Media Pool) and a Proxy on/off switch in the viewer
+- [x] Reliability pass: export can't hang if FFmpeg fails, cancel always works, atomic project saves, safer undo with media, linked clips stay correctly paired after overwrite/insert, ripple keeps audio in sync, locked tracks are respected
 
 **Next**
 - [ ] A curve/graph editor for keyframes

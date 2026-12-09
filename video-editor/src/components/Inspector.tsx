@@ -4,7 +4,7 @@ import React from 'react';
 import { useStore } from '../store';
 import type { Clip, KeyProp, TitleData, Transform, TransitionType } from '../types';
 import { baseValue, formatTC, fromDb, keyframeTimes, kfValueAt, removeKeyframe, setKeyframe, snapFrame, toDb } from '../model';
-import { Section, Select, Slider, Toggle } from './ui';
+import { Section, Select, Slider, TextField, Toggle } from './ui';
 import { changeSpeed } from './Timeline';
 
 export default function Inspector() {
@@ -27,6 +27,7 @@ export default function Inspector() {
 function ProjectSettings() {
   const p = useStore((s) => s.project);
   const up = useStore((s) => s.updateProjectSettings);
+  const useProxies = useStore((s) => s.useProxies);
   const res = `${p.width}x${p.height}`;
   const presets = ['1280x720', '1920x1080', '2560x1440', '3840x2160', '1080x1920', '1080x1350', '1080x1080', '4096x2160'];
   return (
@@ -34,13 +35,14 @@ function ProjectSettings() {
       <Section title="Project">
         <div className="field-row">
           <label>Name</label>
-          <input value={p.name} onChange={(e) => up({ name: e.target.value }, true)} onBlur={(e) => up({ name: e.target.value }, false)} onKeyDown={(e) => e.stopPropagation()} />
+          <TextField value={p.name} onCommit={(v) => up({ name: v }, false)} />
         </div>
         <Select label="Resolution" value={presets.includes(res) ? res : 'custom'}
           options={[...presets.map((r) => ({ value: r, label: labelRes(r) })), ...(presets.includes(res) ? [] : [{ value: 'custom', label: res }])]}
           onChange={(v) => { if (v !== 'custom') { const [w, h] = v.split('x').map(Number); up({ width: w, height: h }); } }} />
         <Select label="Frame rate" value={p.fps} options={[23.976, 24, 25, 29.97, 30, 50, 59.94, 60].map((f) => ({ value: f, label: `${f} fps` }))} onChange={(v) => up({ fps: v })} />
         <Slider label="Master vol" value={toDb(p.masterVolume)} min={-40} max={12} step={0.1} def={0} unit=" dB" format={(v) => (v <= -40 ? '-∞' : `${v.toFixed(1)} dB`)} onChange={(v, live) => up({ masterVolume: v <= -40 ? 0 : fromDb(v) }, live)} />
+        <Toggle label="Use optimized media" value={useProxies} onChange={(v) => useStore.setState({ useProxies: v })} />
       </Section>
       <div className="hint-box">
         <b>Tip:</b> select a clip on the timeline to edit its transform, speed, audio, titles and transitions here.
@@ -66,7 +68,7 @@ function ClipInspector({ clip: c, count, audioPartner }: { clip: Clip; count: nu
   return (
     <>
       <div className="clip-head">
-        <input className="clip-title-input" value={c.name} onChange={(e) => upd({ name: e.target.value }, true)} onBlur={(e) => upd({ name: e.target.value }, false)} onKeyDown={(e) => e.stopPropagation()} />
+        <TextField key={c.id} className="clip-title-input" value={c.name} onCommit={(v) => upd({ name: v }, false)} />
         <div className="dim small">
           {count > 1 ? `${count} clips selected · ` : ''}{c.kind === 'media' ? media?.kind : c.kind} · {formatTC(c.start, p.fps)} · {c.duration.toFixed(2)}s
           {media ? ` · ${media.width ? `${media.width}×${media.height}` : ''} ${media.videoCodec || media.audioCodec || ''}` : ''}
@@ -185,7 +187,7 @@ function TitleEditor({ clip: c }: { clip: Clip }) {
   const up = (patch: Partial<TitleData>, live?: boolean) => useStore.getState().updateClip(c.id, { title: { ...t, ...patch }, name: (patch.text ?? t.text).split('\n')[0] || 'Title' }, live);
   return (
     <Section title="Title">
-      <textarea className="title-text" value={t.text} rows={3} onChange={(e) => up({ text: e.target.value }, true)} onBlur={(e) => up({ text: e.target.value }, false)} onKeyDown={(e) => e.stopPropagation()} />
+      <TextField key={c.id} multiline className="title-text" rows={3} value={t.text} onCommit={(v) => useStore.getState().updateClip(c.id, { title: { ...(useStore.getState().project.clips.find((x) => x.id === c.id)?.title ?? t), text: v }, name: v.split('\n')[0] || 'Title' }, false)} />
       <Select label="Font" value={t.font} options={FONTS.map((f) => ({ value: f, label: f }))} onChange={(v) => up({ font: v })} />
       <Slider label="Size" value={t.size} min={10} max={400} step={1} def={96} onChange={(v, l) => up({ size: v }, l)} />
       <div className="field-row"><label>Color</label><input type="color" value={t.color} onChange={(e) => up({ color: e.target.value })} /></div>

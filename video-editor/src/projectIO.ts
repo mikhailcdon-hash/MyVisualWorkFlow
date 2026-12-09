@@ -11,6 +11,7 @@ export function serialize(p: Project) {
     ...p,
     media: p.media.map((m) => ({ ...m, status: m.status === 'loading' || m.status === 'proxy' ? 'ready' : m.status, progress: undefined })),
   };
+  delete clean.removedMedia; // undo bookkeeping only
   return JSON.stringify({ app: 'MyVideo', ...clean }, null, 1);
 }
 
@@ -28,6 +29,7 @@ export function deserialize(json: string): Project {
   const timelines = sanitizeTimelines(raw.timelines);
   if (timelines) p.timelines = timelines; else delete p.timelines;
   delete (p as any).app;
+  delete p.removedMedia;
   return p;
 }
 

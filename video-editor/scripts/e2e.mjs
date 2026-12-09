@@ -310,5 +310,16 @@ const m20 = await page.evaluate(async (o) => {
 console.log('m20 export', m20);
 await sleep(500);
 await shot('16-track-fx');
+// M21: proxy toggle and on-demand optimized media (real right-click menu)
+await page.evaluate(() => window.__myvideo.useStore.setState({ page: 'edit' }));
+await page.getByRole('button', { name: 'Media Pool', exact: true }).click().catch(() => {});
+await page.locator('.media-card', { hasText: 'clipA.mp4' }).first().click({ button: 'right' });
+await page.getByText(/^Generate Optimized Media/).first().click();
+await page.waitForFunction(() => { const m = window.__myvideo.useStore.getState().project.media.find((x) => x.name === 'clipA.mp4'); return m && m.proxyPath && m.status === 'ready'; }, null, { timeout: 60000 }).catch(() => {});
+const opt = await page.evaluate(() => { const m = window.__myvideo.useStore.getState().project.media.find((x) => x.name === 'clipA.mp4'); return { proxy: (m.proxyPath || '').split('/').pop(), optional: m.proxyOptional, status: m.status }; });
+await page.getByRole('button', { name: 'Proxy', exact: true }).click();
+const useP = await page.evaluate(() => window.__myvideo.useStore.getState().useProxies);
+console.log('optimized', JSON.stringify(opt), 'useProxies after toggle', useP);
+await shot('17-optimized');
 console.log('console errors:', errors.length ? errors.slice(0, 10).join('\n') : 'none');
 await app.close();

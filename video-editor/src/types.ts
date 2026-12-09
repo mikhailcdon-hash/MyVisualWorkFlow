@@ -36,6 +36,8 @@ export interface MediaItem {
   size: number;
   needsProxy: boolean;
   proxyPath?: string;
+  /** proxyPath was made on request (Generate Optimized Media), not because the codec needs it; it can be deleted. */
+  proxyOptional?: boolean;
   thumbs?: string; // path of a horizontal JPEG strip
   thumbCount?: number;
   status: 'loading' | 'ready' | 'proxy' | 'missing' | 'error';
@@ -245,6 +247,8 @@ export interface Project {
   activeTimelineId?: string;
   activeTimelineName?: string;
   activeTimelineCreated?: number;
+  /** Media ids deleted with Remove Media (history bookkeeping only, see carryMediaState; not saved). */
+  removedMedia?: string[];
 }
 
 /** A stored (inactive) timeline. `playhead` / in-out points are remembered per timeline. */

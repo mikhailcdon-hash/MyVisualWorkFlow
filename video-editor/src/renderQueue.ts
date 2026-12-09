@@ -5,6 +5,7 @@ import { create } from 'zustand';
 import type { Project } from './types';
 import { exportProject, type ExportOptions, type ExportProgress } from './engine/exporter';
 import { useStore } from './store';
+import { api } from './api';
 
 export type JobStatus = 'queued' | 'rendering' | 'done' | 'failed' | 'cancelled';
 export interface RenderJob {
@@ -38,7 +39,12 @@ export const useQueue = create<QueueState>((set) => ({
 
 let signal: { cancelled: boolean } | null = null;
 
-export function cancelCurrent() { if (signal) signal.cancelled = true; }
+export function cancelCurrent() {
+  if (!signal) return;
+  signal.cancelled = true;
+  // kill the encoder right away, so a frame write waiting on ffmpeg (or an audio-only mix) stops too
+  api.exportCancel().catch(() => {});
+}
 
 /** Render every queued job in order. Returns when the queue is empty or stopped. */
 export async function runQueue() {

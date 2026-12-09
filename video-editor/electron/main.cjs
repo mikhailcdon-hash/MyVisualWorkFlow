@@ -75,6 +75,24 @@ function mediaResponse(request) {
   });
 }
 
+/** Write a file so a crash mid-write never leaves it truncated: temp file in the same folder, then rename. */
+function writeAtomic(p, data) {
+  const tmp = p + '.tmp';
+  try {
+    fs.writeFileSync(tmp, data);
+    fs.renameSync(tmp, p);
+  } catch (e) {
+    try { fs.unlinkSync(tmp); } catch (_) { /* nothing to clean up */ }
+    throw e;
+  }
+}
+
+/** The renderer that drove an export / decoders is gone (crash, reload): stop its ffmpeg processes. */
+function stopRendererJobs() {
+  exporter.cancel();
+  decoder.closeAll();
+}
+
 function createWindow() {
   win = new BrowserWindow({
     width: 1600,
@@ -95,6 +113,8 @@ function createWindow() {
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (devUrl) win.loadURL(devUrl);
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'));
+  win.webContents.on('render-process-gone', stopRendererJobs);
+  win.webContents.on('did-start-loading', stopRendererJobs);
   win.webContents.setWindowOpenHandler(({ url }) => { shell.openExternal(url); return { action: 'deny' }; });
   win.on('close', (e) => {
     // Let the UI warn about unsaved changes
@@ -210,7 +230,7 @@ function registerIpc() {
       if (r.canceled) return null;
       p = r.filePath;
     }
-    fs.writeFileSync(p, json);
+    writeAtomic(p, json);
     touchRecent(p, thumb);
     return p;
   });
@@ -232,7 +252,7 @@ function registerIpc() {
     return { path: p, json };
   });
   ipcMain.handle('project:autosave', (_e, json) => {
-    fs.writeFileSync(path.join(app.getPath('userData'), 'autosave.myvideo'), json);
+    writeAtomic(path.join(app.getPath('userData'), 'autosave.myvideo'), json);
     return true;
   });
   ipcMain.handle('project:loadAutosave', () => {
@@ -248,6 +268,9 @@ function registerIpc() {
   ipcMain.handle('media:waveform', (_e, p) => media.waveform(cacheDir(), p));
   ipcMain.handle('media:proxy', (e, id, p, duration) =>
     media.makeProxy(cacheDir(), p, duration, (f) => { if (!e.sender.isDestroyed()) e.sender.send('media:proxy-progress', id, f); }));
+  ipcMain.handle('media:optimize', (e, id, p, duration, opts) =>
+    media.makeOptimized(cacheDir(), p, duration, opts, (f) => { if (!e.sender.isDestroyed()) e.sender.send('media:proxy-progress', id, f); }));
+  ipcMain.handle('media:deleteOptimized', (_e, p) => media.deleteOptimized(cacheDir(), p));
   ipcMain.handle('export:start', (_e, settings) => exporter.start(settings));
   ipcMain.handle('export:frame', (_e, data) => exporter.frame(data));
   ipcMain.handle('export:finish', () => exporter.finish());

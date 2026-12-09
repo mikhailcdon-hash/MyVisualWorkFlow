@@ -1,6 +1,6 @@
 // Source viewer: preview a media pool clip, mark in/out, then edit it into the
 // timeline with Insert / Overwrite / Append / Place on Top (3-point editing).
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useStore } from '../store';
 import { mediaUrl } from '../api';
 import { playablePath } from '../engine/sources';
@@ -31,6 +31,16 @@ export default function SourceViewer({ width, height }: { width: number; height:
   const [t, setT] = useState(0);
   const [playing, setPlaying] = useState(false);
   const dur = m ? (m.kind === 'image' ? 5 : m.duration) : 0;
+  const useProxies = useStore((s) => s.useProxies);
+  const src = m && m.kind !== 'image' ? mediaUrl(playablePath(m, useProxies)) : '';
+  // Same clip, new file (proxy toggle / optimized media made or deleted): stay on the same frame
+  const lastTime = useRef(0);
+  const shown = useRef<{ id: string | null; src: string }>({ id: null, src: '' });
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && shown.current.id === id && shown.current.src && shown.current.src !== src) el.currentTime = lastTime.current;
+    shown.current = { id, src };
+  }, [id, src]);
 
   useEffect(() => {
     sourceCtl.el = ref.current;
@@ -40,7 +50,7 @@ export default function SourceViewer({ width, height }: { width: number; height:
 
   useEffect(() => {
     let raf = 0;
-    const tick = () => { raf = requestAnimationFrame(tick); const el = ref.current; if (el) { setT(el.currentTime); setPlaying(!el.paused); } };
+    const tick = () => { raf = requestAnimationFrame(tick); const el = ref.current; if (el) { if (el.readyState >= 1) lastTime.current = el.currentTime; setT(el.currentTime); setPlaying(!el.paused); } };
     tick();
     return () => cancelAnimationFrame(raf);
   }, [id]);
@@ -71,7 +81,7 @@ export default function SourceViewer({ width, height }: { width: number; height:
         {m.kind === 'image' ? (
           <img src={mediaUrl(m.path)} alt="" />
         ) : (
-          <video ref={ref} key={m.id} src={mediaUrl(playablePath(m))} preload="auto" onClick={() => { const el = ref.current!; el.paused ? el.play() : el.pause(); }} />
+          <video ref={ref} key={m.id} src={src} preload="auto" onClick={() => { const el = ref.current!; el.paused ? el.play() : el.pause(); }} />
         )}
         {m.kind === 'audio' && <div className="source-audio-badge"><Icon name="music" size={40} /><span>{m.name}</span></div>}
       </div>

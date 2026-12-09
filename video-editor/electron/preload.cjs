@@ -29,6 +29,8 @@ contextBridge.exposeInMainWorld('api', {
   reverseRange: invoke('media:reverse'),
   stabilizeRange: invoke('media:stabilize'),
   proxy: invoke('media:proxy'),
+  optimize: invoke('media:optimize'),
+  deleteOptimized: invoke('media:deleteOptimized'),
   exportStart: invoke('export:start'),
   exportFrame: invoke('export:frame'),
   exportFinish: invoke('export:finish'),

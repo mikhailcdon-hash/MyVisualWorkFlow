@@ -6,7 +6,7 @@ import { api, type ExportSettings } from '../api';
 import { GLRenderer, type Layer } from './gl';
 import { audibleClips, evaluateVisual } from './evaluate';
 import { baseLayer, imageFor, staticLayer } from './sources';
-import { clipEnd } from '../model';
+import { clipEnd, maxDrawScale } from '../model';
 
 export interface ExportOptions {
   outPath: string;
@@ -49,14 +49,15 @@ export async function exportProject(p: Project, o: ExportOptions, onProgress: (p
     if (start < 0) { keyShift = -start; inP += -start * c.speed; dur += start; start = 0; }
     if (start + dur > duration) dur = duration - start;
     if (dur <= 0.001) continue;
+    // keyframed clip volume: the keys carry the absolute clip gain (so a base volume of 0 isn't silent)
+    const volKeys = c.keyframes?.volume?.length ? c.keyframes.volume : null;
     audioClips.push({
       file: m.path, start, in: inP, duration: dur, speed: c.speed,
-      volume: c.volume * track.volume, pan: Math.max(-1, Math.min(1, c.pan + track.pan)),
+      volume: volKeys ? track.volume : c.volume * track.volume, pan: Math.max(-1, Math.min(1, c.pan + track.pan)),
       fadeIn: c.start >= o.rangeStart ? c.fadeIn : 0, fadeOut: clipEnd(c) <= o.rangeEnd ? c.fadeOut : 0,
-      // keyframed clip volume, relative to the base volume already applied above
       fx: c.audioFx,
       trackId: track.id,
-      volumeKeys: c.keyframes?.volume?.length ? c.keyframes.volume.map((k) => ({ t: k.t - keyShift, v: c.volume > 0 ? k.v / c.volume : 0 })) : undefined,
+      volumeKeys: volKeys ? volKeys.map((k) => ({ t: k.t - keyShift, v: k.v })) : undefined,
     });
   }
 
@@ -95,7 +96,8 @@ export async function exportProject(p: Project, o: ExportOptions, onProgress: (p
         const id = it.clip.id;
         let d = decs.get(id);
         if (!d) {
-          const fit = Math.min(W / m.width, H / m.height) * Math.max(1, it.clip.transform.scale);
+          // decode big enough for the largest the clip gets (scale keys, zoom transition), at most source size
+          const fit = Math.min(W / m.width, H / m.height) * Math.max(1, maxDrawScale(it.clip, p.clips));
           const f = Math.min(1, fit);
           const w = even(m.width * f), h = even(m.height * f);
           const remaining = Math.ceil((clipEnd(it.clip) + 5 - t) * fps);

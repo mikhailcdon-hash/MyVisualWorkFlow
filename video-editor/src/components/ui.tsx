@@ -1,5 +1,38 @@
 // Small reusable UI pieces: draggable number sliders, sections, icons.
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+
+/**
+ * Text input that edits a local draft and commits once (blur or Enter; for
+ * multiline Cmd/Ctrl+Enter) — one undo step per edit, no live project commits
+ * per keystroke. Escape reverts. A pending draft is committed on unmount.
+ * Give it a `key` of the edited object's id so it resets when that changes.
+ */
+export function TextField({ value, onCommit, multiline, className, rows }: { value: string; onCommit: (v: string) => void; multiline?: boolean; className?: string; rows?: number }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const latest = useRef({ draft, value, onCommit });
+  latest.current = { draft, value, onCommit };
+  const commit = () => {
+    const { draft: d, value: v, onCommit: fn } = latest.current;
+    if (d !== null && d !== v) fn(d);
+    setDraft(null);
+  };
+  useEffect(() => () => {
+    const { draft: d, value: v, onCommit: fn } = latest.current;
+    if (d !== null && d !== v) fn(d);
+  }, []);
+  const props = {
+    className,
+    value: draft ?? value,
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setDraft(e.target.value),
+    onBlur: commit,
+    onKeyDown: (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      e.stopPropagation();
+      if (e.key === 'Enter' && (!multiline || e.metaKey || e.ctrlKey)) { e.preventDefault(); commit(); (e.target as HTMLElement).blur(); }
+      else if (e.key === 'Escape') { latest.current.draft = null; setDraft(null); (e.target as HTMLElement).blur(); }
+    },
+  };
+  return multiline ? <textarea {...props} rows={rows} /> : <input {...props} />;
+}
 
 export function Section({ title, children, right, defaultOpen = true }: { title: string; children: React.ReactNode; right?: React.ReactNode; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(defaultOpen);

@@ -15,6 +15,13 @@ export interface ProbeInfo {
   needsProxy: boolean;
 }
 
+/** Options for Generate Optimized Media: width = min(maxWidth, source width * scale); keyframe every `gop` frames. */
+export interface OptimizeOptions {
+  maxWidth: number;
+  scale: number;
+  gop: number;
+}
+
 export interface ExportSettings {
   outPath: string;
   width: number;
@@ -66,6 +73,10 @@ export interface Bridge {
   thumbnails(p: string, duration: number, count: number): Promise<string>;
   waveform(p: string): Promise<number[]>;
   proxy(id: string, p: string, duration: number): Promise<string>;
+  /** On-demand optimized media (progress arrives on 'media:proxy-progress' with `id`). Resolves to the file path. */
+  optimize(id: string, p: string, duration: number, opts: OptimizeOptions): Promise<string>;
+  /** Deletes an optimized-media file made by optimize(); false when it wasn't one. */
+  deleteOptimized(p: string): Promise<boolean>;
   exportStart(s: ExportSettings): Promise<{ args: string[] }>;
   exportFrame(data: Uint8Array): Promise<void>;
   exportFinish(): Promise<{ ok: boolean; outPath: string }>;

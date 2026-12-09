@@ -105,16 +105,13 @@ async function waveform(cacheDir, file) {
   return peaks;
 }
 
-// Make an H.264/AAC proxy for formats Chromium can't play (ProRes, DNxHD, etc).
-async function makeProxy(cacheDir, file, duration, onProgress) {
-  const out = path.join(cacheDir, `proxy-${cacheKey(file)}.mp4`);
-  if (fs.existsSync(out)) return out;
+// Runs one proxy encode into `out` (via a .part file), reporting 0..1 progress.
+async function encodeProxy(file, out, duration, videoArgs, onProgress) {
   const tmp = out + '.part.mp4';
   await run(ffmpegPath, [
     '-v', 'error', '-stats', '-y', '-i', file,
     '-map', '0:v:0?', '-map', '0:a:0?',
-    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-g', '15',
-    '-vf', "scale='min(1920,iw)':-2",
+    ...videoArgs,
     '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', tmp,
   ], {
     onStderr: (s) => {
@@ -124,6 +121,53 @@ async function makeProxy(cacheDir, file, duration, onProgress) {
   });
   fs.renameSync(tmp, out);
   return out;
+}
+
+// Make an H.264/AAC proxy for formats Chromium can't play (ProRes, DNxHD, etc).
+async function makeProxy(cacheDir, file, duration, onProgress) {
+  const out = path.join(cacheDir, `proxy-${cacheKey(file)}.mp4`);
+  if (fs.existsSync(out)) return out;
+  return encodeProxy(file, out, duration, [
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '20', '-pix_fmt', 'yuv420p', '-g', '15',
+    '-vf', "scale='min(1920,iw)':-2",
+  ], onProgress);
+}
+
+/** Normalized options for on-demand optimized media (see optimizedArgs). */
+function optimizedOptions(opts = {}) {
+  const maxWidth = Math.max(16, Math.round(Number(opts.maxWidth) || 1920));
+  const scale = Math.min(1, Math.max(0.1, Number(opts.scale) || 0.5));
+  const gop = Math.max(1, Math.round(Number(opts.gop) || 1));
+  return { maxWidth, scale, gop };
+}
+
+/** ffmpeg video arguments for optimized media: scaled (fraction of source, capped), short-GOP H.264 for smooth scrubbing. */
+function optimizedArgs(opts) {
+  const { maxWidth, scale, gop } = optimizedOptions(opts);
+  // even width: min(cap, source * scale); height keeps the aspect ratio
+  const w = `min(${maxWidth}\\,trunc(iw*${scale}/2)*2)`;
+  return [
+    '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-pix_fmt', 'yuv420p',
+    '-g', String(gop), '-keyint_min', String(gop), '-bf', '0', '-sc_threshold', '0',
+    '-vf', `scale=${w}:-2`,
+  ];
+}
+
+// "Generate Optimized Media": a proxy made on request, even for codecs Chromium
+// can play (4K / HEVC / long-GOP footage that stutters when scrubbing). Uses its
+// own cache name so it never collides with the required proxies above.
+async function makeOptimized(cacheDir, file, duration, opts, onProgress) {
+  const o = optimizedOptions(opts);
+  const out = path.join(cacheDir, `optimized-${cacheKey(file, `${o.maxWidth}:${o.scale}:${o.gop}`)}.mp4`);
+  if (fs.existsSync(out)) return out;
+  return encodeProxy(file, out, duration, optimizedArgs(o), onProgress);
+}
+
+/** Deletes an optimized-media file, but only one of ours inside the cache folder. */
+function deleteOptimized(cacheDir, file) {
+  const abs = path.resolve(String(file || ''));
+  if (path.dirname(abs) !== path.resolve(cacheDir) || !/^optimized-[0-9a-f]+\.mp4$/.test(path.basename(abs))) return false;
+  try { fs.unlinkSync(abs); return true; } catch (_) { return false; }
 }
 
 async function grabFrame(cacheDir, file, t) {
@@ -185,4 +229,4 @@ async function stabilizeRange(cacheDir, file, start, dur, hasAudio, strength) {
   return out;
 }
 
-module.exports = { grabFrame, reverseRange, stabilizeRange, probe, thumbnails, waveform, makeProxy, run };
+module.exports = { grabFrame, reverseRange, stabilizeRange, probe, thumbnails, waveform, makeProxy, makeOptimized, optimizedArgs, optimizedOptions, deleteOptimized, run };

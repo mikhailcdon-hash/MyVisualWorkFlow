@@ -4,7 +4,7 @@ import { useStore } from './store';
 import { api } from './api';
 import { PreviewEngine, setEngine, getEngine } from './engine/preview';
 import { installShortcuts } from './shortcuts';
-import { newProjectCmd, openProject, openRecentProject, restoreAutosave, saveProject, startAutosave } from './projectIO';
+import { newProjectCmd, openProject, openRecentProject, restoreAutosave, saveProject, serialize, startAutosave } from './projectIO';
 import LeftPanel, { importViaDialog } from './components/MediaPool';
 import Viewer from './components/Viewer';
 import Inspector from './components/Inspector';
@@ -68,7 +68,9 @@ export default function App() {
       }),
       api.on('app:close-requested', async () => {
         const s = useStore.getState();
-        if (s.dirty && s.project.clips.length) {
+        // keep the latest state in autosave first ("Close without saving" promises it is kept there)
+        await api.autosave(serialize(s.project)).catch(() => {});
+        if (s.dirty) {
           const save = window.confirm('Save changes to your project before closing?\n\nOK = Save, Cancel = Close without saving (your work is also kept in autosave).');
           if (save && !(await saveProject(false))) return;
         }

@@ -8,6 +8,8 @@ const { spawn } = require('child_process');
 const { ffmpegPath } = require('./ffmpeg-paths.cjs');
 
 let job = null;
+let lastJob = null; // the most recent job, so finish() works even if ffmpeg already exited (audio-only exports don't read stdin)
+const cancelled = new WeakSet(); // ffmpeg processes killed by cancel()
 
 function atempoChain(speed) {
   // atempo accepts 0.5..2.0 per instance on older builds, so chain them
@@ -161,38 +163,60 @@ function start(settings) {
   const done = new Promise((resolve, reject) => {
     proc.on('error', reject);
     proc.on('close', (code) => {
-      job = null;
+      // a cancelled/failed job closes late: never wipe a newer job
+      if (job && job.proc === proc) job = null;
       if (code === 0) resolve({ ok: true, outPath: settings.outPath });
+      else if (cancelled.has(proc)) reject(new Error('Export cancelled'));
       else reject(new Error(`ffmpeg failed (${code}): ${log.slice(-2000)}`));
     });
   });
   proc.stderr.on('data', (d) => { log += d.toString(); if (log.length > 100000) log = log.slice(-50000); });
   proc.stdin.on('error', () => { /* reported via close */ });
   job = { proc, done, settings };
+  lastJob = job;
   done.catch(() => {});
   return { args };
 }
 
 async function frame(data) {
   if (!job) throw new Error('No export running');
-  const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-  if (!job.proc.stdin.write(buf)) {
-    await new Promise((r) => job.proc.stdin.once('drain', r));
+  const j = job;
+  const { proc } = j;
+  // ffmpeg already exited (bad output path, missing input…): report its error
+  if (proc.exitCode !== null || proc.signalCode !== null || proc.stdin.destroyed) {
+    await j.done;
+    throw new Error('ffmpeg exited before all frames were written');
   }
+  const buf = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+  if (proc.stdin.write(buf)) return;
+  // back-pressure: wait for ffmpeg to take the data, or for it to die / be cancelled
+  await new Promise((resolve, reject) => {
+    const onDrain = () => { proc.removeListener('close', onClose); resolve(); };
+    const onClose = () => {
+      proc.stdin.removeListener('drain', onDrain);
+      j.done.then(() => reject(new Error('ffmpeg exited before all frames were written')), reject);
+    };
+    proc.stdin.once('drain', onDrain);
+    proc.once('close', onClose);
+  });
 }
 
 async function finish() {
-  if (!job) throw new Error('No export running');
-  const j = job;
-  j.proc.stdin.end();
+  const j = job || lastJob;
+  if (!j) throw new Error('No export running');
+  lastJob = null;
+  if (!j.proc.stdin.destroyed) j.proc.stdin.end();
   return j.done;
 }
 
 function cancel() {
   if (!job) return;
-  try { job.proc.stdin.destroy(); } catch (_) {}
-  try { job.proc.kill('SIGKILL'); } catch (_) {}
+  const j = job;
   job = null;
+  lastJob = null;
+  cancelled.add(j.proc);
+  try { j.proc.stdin.destroy(); } catch (_) {}
+  try { j.proc.kill('SIGKILL'); } catch (_) {}
 }
 
 module.exports = { start, frame, finish, cancel, buildArgs, isAudioOnly, trackFxChain };

@@ -514,3 +514,125 @@ describe('color grade keyframes', () => {
     expect(withoutGradeKeys(c.keyframes)).toBeUndefined();
   });
 });
+
+import { canDeleteOptimized, canGenerateOptimized, carryMediaState, choosePlayablePath } from '../src/model';
+import type { MediaItem } from '../src/types';
+describe('optimized media / proxies', () => {
+  const vid = (p: Partial<MediaItem> = {}): MediaItem => ({
+    id: 'm1', path: '/a.mp4', name: 'a.mp4', kind: 'video', duration: 10, width: 3840, height: 2160, fps: 25, hasAudio: true,
+    videoCodec: 'hevc', audioCodec: 'aac', size: 1, needsProxy: false, status: 'ready', ...p,
+  });
+  it('chooses the file the preview plays', () => {
+    expect(choosePlayablePath(vid(), true)).toBe('/a.mp4');
+    expect(choosePlayablePath(vid(), false)).toBe('/a.mp4');
+    const opt = vid({ proxyPath: '/c/optimized-1.mp4', proxyOptional: true });
+    expect(choosePlayablePath(opt, true)).toBe('/c/optimized-1.mp4');
+    expect(choosePlayablePath(opt, false)).toBe('/a.mp4');
+    // a codec the preview can't decode keeps its proxy even with proxies off
+    const req = vid({ needsProxy: true, videoCodec: 'prores', proxyPath: '/c/proxy-1.mp4' });
+    expect(choosePlayablePath(req, true)).toBe('/c/proxy-1.mp4');
+    expect(choosePlayablePath(req, false)).toBe('/c/proxy-1.mp4');
+  });
+  it('knows when optimized media can be generated or deleted', () => {
+    expect(canGenerateOptimized(vid())).toBe(true);
+    expect(canGenerateOptimized(vid({ kind: 'audio' }))).toBe(false);
+    expect(canGenerateOptimized(vid({ kind: 'image' }))).toBe(false);
+    expect(canGenerateOptimized(vid({ status: 'missing' }))).toBe(false);
+    expect(canGenerateOptimized(vid({ status: 'proxy' }))).toBe(false);
+    expect(canGenerateOptimized(vid({ proxyPath: '/p.mp4' }))).toBe(false);
+    expect(canDeleteOptimized(vid())).toBe(false);
+    expect(canDeleteOptimized(vid({ proxyPath: '/p.mp4', proxyOptional: true }))).toBe(true);
+    expect(canDeleteOptimized(vid({ proxyPath: '/p.mp4' }))).toBe(false); // required proxy
+    expect(canDeleteOptimized(vid({ proxyPath: '/p.mp4', proxyOptional: true, needsProxy: true }))).toBe(false);
+    expect(canDeleteOptimized(vid({ proxyPath: '/p.mp4', proxyOptional: true, status: 'proxy' }))).toBe(false);
+  });
+  it('keeps the current proxy state when an older snapshot comes back', () => {
+    const old = [vid({ proxyPath: '/c/optimized-1.mp4', proxyOptional: true }), vid({ id: 'm2' })];
+    const now = [vid(), vid({ id: 'm2', status: 'proxy', progress: 0.5 }), vid({ id: 'm3' })];
+    const r = carryMediaState(old, now);
+    expect(r.map((m) => m.id)).toEqual(['m1', 'm2', 'm3']); // media imported later is kept too
+    expect(r[0].proxyPath).toBeUndefined();
+    expect(r[0].proxyOptional).toBeUndefined();
+    expect(r[1].status).toBe('proxy');
+    expect(r[1].progress).toBe(0.5);
+    const same = [vid()];
+    expect(carryMediaState(same, [vid()])).toBe(same);
+  });
+});
+
+import { maxDrawScale, relinkedId, rippleRemove } from '../src/model';
+describe('linked clips across edits', () => {
+  const lk = (trackId: string, start: number, duration: number, linkId?: string, extra = {}) =>
+    baseClip({ trackId, kind: 'media', name: trackId, start, duration, linkId, ...extra });
+
+  it('overwrite into the middle of a linked A/V pair keeps left and right pieces linked separately', () => {
+    const v = lk('V1', 0, 10, 'L'), a = lk('A1', 0, 10, 'L');
+    const relink = new Map<string, string>();
+    let clips = clearRange([v, a], 'V1', 4, 6, new Set(), relink);
+    clips = clearRange(clips, 'A1', 4, 6, new Set(), relink);
+    const left = clips.filter((c) => c.start === 0), right = clips.filter((c) => c.start === 6);
+    expect(left.length).toBe(2);
+    expect(right.length).toBe(2);
+    expect(left[0].linkId).toBe('L');
+    expect(left[1].linkId).toBe('L');
+    expect(right[0].linkId).toBeTruthy();
+    expect(right[0].linkId).not.toBe('L');
+    expect(right[1].linkId).toBe(right[0].linkId);
+  });
+
+  it('relinkedId gives one new id per original group', () => {
+    const m = new Map<string, string>();
+    const x = relinkedId('A', m), y = relinkedId('A', m), z = relinkedId('B', m);
+    expect(x).toBe(y);
+    expect(z).not.toBe(x);
+    expect(relinkedId(undefined, m)).toBeUndefined();
+  });
+
+  it('ripple delete / close gap moves linked partners on other tracks by the same amount', () => {
+    const later = lk('V1', 5, 3, 'L2'), partner = lk('A1', 5, 3, 'L2'), other = lk('A1', 0, 2);
+    const out = rippleRemove([later, partner, other], [{ trackId: 'V1', from: 5, amount: 5 }]);
+    expect(out.map((c) => c.start)).toEqual([0, 0, 0]);
+    // cuts on the same track add up; a partner already shifted is not shifted twice
+    const v2 = lk('V1', 10, 2, 'L3'), a2 = lk('A1', 10, 2, 'L3');
+    const out2 = rippleRemove([v2, a2], [{ trackId: 'V1', from: 4, amount: 2 }, { trackId: 'V1', from: 8, amount: 1 }, { trackId: 'A1', from: 4, amount: 3 }]);
+    expect(out2.map((c) => c.start)).toEqual([7, 7]);
+    // locked tracks never move
+    const out3 = rippleRemove([later, partner], [{ trackId: 'V1', from: 5, amount: 5 }], new Set(['A1']));
+    expect(out3.map((c) => c.start)).toEqual([0, 5]);
+  });
+
+  it('decode scale covers scale keyframes and zoom transitions', () => {
+    const c = lk('V1', 0, 4, undefined, { keyframes: { scale: [{ t: 0, v: 1, ease: 'linear' }, { t: 2, v: 2.5, ease: 'linear' }] } });
+    expect(maxDrawScale(c, [c])).toBeCloseTo(2.5);
+    const next = lk('V1', 4, 4, undefined, { transitionIn: { type: 'zoom', duration: 1 } });
+    expect(maxDrawScale(c, [c, next])).toBeCloseTo(3.5);
+    expect(maxDrawScale(next, [c, next])).toBeCloseTo(1.4);
+  });
+});
+
+describe('media pool across undo / redo', () => {
+  const item = (id: string, p: Partial<MediaItem> = {}): MediaItem => ({
+    id, path: `/${id}.mp4`, name: id, kind: 'video', duration: 10, width: 1920, height: 1080, fps: 25, hasAudio: true,
+    videoCodec: 'h264', audioCodec: 'aac', size: 1, needsProxy: false, status: 'ready', ...p,
+  });
+
+  it('undo keeps media imported later and takes the current version of each item', () => {
+    const snapshot = [item('m1', { status: 'loading', duration: 0 })]; // placeholder at snapshot time
+    const now = [item('m1', { thumbs: ['t'] }), item('m2')];
+    const r = carryMediaState(snapshot, now);
+    expect(r.map((m) => m.id)).toEqual(['m1', 'm2']);
+    expect(r[0].status).toBe('ready');
+    expect(r[0].duration).toBe(10);
+    expect(r[0].thumbs).toEqual(['t']);
+  });
+
+  it('removed media stays removed on redo but comes back on undo', () => {
+    const p0 = { ...newProject(), media: [item('m1'), item('m2')] };
+    const p1 = removeMediaEverywhere(p0, ['m2']);
+    expect(p1.removedMedia).toEqual(['m2']);
+    // undo of the removal: the snapshot has m2 again
+    expect(carryMediaState(p0.media, p1.media, p0.removedMedia).map((m) => m.id)).toEqual(['m1', 'm2']);
+    // redo of the removal: m2 (present now) is not appended back
+    expect(carryMediaState(p1.media, p0.media, p1.removedMedia).map((m) => m.id)).toEqual(['m1']);
+  });
+});

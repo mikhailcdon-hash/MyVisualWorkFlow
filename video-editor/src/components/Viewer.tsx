@@ -37,6 +37,7 @@ export default function Viewer({ showTransport = true, title, allowSource = fals
   const playing = useStore((s) => s.playing);
   const loop = useStore((s) => s.loop);
   const previewScale = useStore((s) => s.previewScale);
+  const useProxies = useStore((s) => s.useProxies);
   const [guides, setGuides] = useState(false);
   const [showHandles, setShowHandles] = useState(true);
   const [size, setSize] = useState({ w: 640, h: 360 });
@@ -84,6 +85,8 @@ export default function Viewer({ showTransport = true, title, allowSource = fals
             <option value={0.5}>Half res</option>
             <option value={0.25}>Quarter res</option>
           </select>
+          <button className={`small-btn ${useProxies ? 'active' : ''}`} onClick={() => useStore.setState({ useProxies: !useProxies })}
+            title={`Use optimized media / proxies for playback: ${useProxies ? 'ON' : 'OFF'}\nOn: plays the lighter H.264 copies (smoother on 4K, HEVC, ProRes).\nOff: plays the original files (formats the preview can't decode still use their proxy).\nExport always renders from the original files.`}>Proxy</button>
           {allowSource && <IconButton icon="fit" title="On-screen transform handles" active={showHandles} onClick={() => setShowHandles(!showHandles)} />}
           {windowHandles && <button className={`small-btn ${split != null ? 'active' : ''}`} title="Before / after split: left of the line is ungraded (drag the line to move it)" onClick={() => useStore.setState({ compareSplit: split == null ? 0.5 : null })}>Split</button>}
           {mode === 'timeline' && <button className="small-btn" title="Export the current frame as a PNG image (full resolution)" onClick={() => exportStill()}>Export still</button>}

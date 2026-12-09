@@ -5,10 +5,10 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore, withLinked } from '../store';
 import type { Clip, MediaItem, Project, Track } from '../types';
-import { clearRange, clipEnd, defaultGrade, keyframeTimes, shiftKeyframes, formatTC, projectDuration, snapFrame, snapTime, maxSourceDuration, offsetGainDb, propAt, rollEdit, rollPairs, setKeyframe, slideEdit, toDb, VOL_MAX_DB, VOL_MIN_DB } from '../model';
+import { clearRange, clipEnd, defaultGrade, relinkedId, keyframeTimes, shiftKeyframes, formatTC, projectDuration, snapFrame, snapTime, maxSourceDuration, offsetGainDb, propAt, rollEdit, rollPairs, setKeyframe, slideEdit, toDb, VOL_MAX_DB, VOL_MIN_DB } from '../model';
 import type { RollPair } from '../model';
 import { mediaUrl } from '../api';
-import { Icon, IconButton } from './ui';
+import { Icon, IconButton, TextField } from './ui';
 import { freezeFrame, reverseClip, stabilizeClip } from '../tools';
 import { TimelineSwitcher } from './TimelineSwitcher';
 
@@ -33,7 +33,7 @@ function useRows(p: Project): Row[] {
 }
 
 type Drag =
-  | { kind: 'move'; clipId: string; startX: number; startY: number; ids: string[]; dupe: boolean }
+  | { kind: 'move'; clipId: string; startX: number; startY: number; ids: string[]; dupe: boolean; linkMap: Map<string, string> }
   | { kind: 'trim'; clipId: string; edge: 'l' | 'r'; startX: number; ripple: boolean }
   | { kind: 'fade'; clipId: string; which: 'in' | 'out' }
   | { kind: 'slip'; clipId: string; startX: number; ids: string[] }
@@ -135,6 +135,9 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
     const clip = s.project.clips.find((c) => c.id === clipId)!;
     const track = s.project.tracks.find((x) => x.id === clip.trackId)!;
     if (track.locked) return;
+    // linked partners, without clips on locked tracks (those never move or trim)
+    const lockedTracks = new Set(s.project.tracks.filter((x) => x.locked).map((x) => x.id));
+    const unlockedLinked = (ids: string[]) => withLinked(s.project, ids).filter((id) => !lockedTracks.has(s.project.clips.find((x) => x.id === id)?.trackId || ''));
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     const fade = target.closest('[data-fade]') as HTMLElement | null;
     if (fade) {
@@ -151,13 +154,13 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
       // Slide: move the clip between its neighbours (they get trimmed to fit)
       if (!s.selection.includes(clipId)) s.selectClip(clipId, false);
       s.beginEdit();
-      setDrag({ kind: 'slide', clipId, startX: e.clientX, ids: withLinked(s.project, [clipId]) });
+      setDrag({ kind: 'slide', clipId, startX: e.clientX, ids: unlockedLinked([clipId]) });
       return;
     }
     if (tool === 'slip' && clip.kind === 'media') {
       if (!s.selection.includes(clipId)) s.selectClip(clipId, false);
       s.beginEdit();
-      setDrag({ kind: 'slip', clipId, startX: e.clientX, ids: withLinked(s.project, [clipId]) });
+      setDrag({ kind: 'slip', clipId, startX: e.clientX, ids: unlockedLinked([clipId]) });
       return;
     }
     if (tool === 'blade') {
@@ -200,9 +203,9 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
       return;
     }
     const sel = useStore.getState().selection;
-    const ids = withLinked(s.project, sel.includes(clipId) ? sel : [clipId]);
+    const ids = unlockedLinked(sel.includes(clipId) ? sel : [clipId]);
     s.beginEdit();
-    setDrag({ kind: 'move', clipId, startX: e.clientX, startY: e.clientY, ids, dupe: e.altKey });
+    setDrag({ kind: 'move', clipId, startX: e.clientX, startY: e.clientY, ids, dupe: e.altKey, linkMap: new Map() });
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
@@ -222,7 +225,8 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
       const c = base.clips.find((x) => x.id === drag.clipId)!;
       const v = drag.which === 'in' ? t - c.start : clipEnd(c) - t;
       const val = snapFrame(Math.max(0, Math.min(c.duration / 2, v)), fps);
-      s.previewEdit((b) => ({ ...b, clips: b.clips.map((x) => (x.id === c.id || (c.linkId && x.linkId === c.linkId) ? { ...x, [drag.which === 'in' ? 'fadeIn' : 'fadeOut']: val } : x)) }));
+      const lockedT = new Set(base.tracks.filter((x) => x.locked).map((x) => x.id));
+      s.previewEdit((b) => ({ ...b, clips: b.clips.map((x) => (x.id === c.id || (c.linkId && x.linkId === c.linkId && !lockedT.has(x.trackId)) ? { ...x, [drag.which === 'in' ? 'fadeIn' : 'fadeOut']: val } : x)) }));
       return;
     }
     if (drag.kind === 'slip') {
@@ -329,7 +333,12 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
         const newIds = new Map<string, string>();
         if (drag.dupe) {
           // Alt-drag: leave the originals in place and move copies
-          const copies = b.clips.filter((x) => moving.has(x.id)).map((x) => { const id = Math.random().toString(36).slice(2, 12); newIds.set(x.id, id); return { ...x, id }; });
+          // copies are linked to each other, not to the originals (same new link ids on every move)
+          const copies = b.clips.filter((x) => moving.has(x.id)).map((x) => {
+            const id = Math.random().toString(36).slice(2, 12);
+            newIds.set(x.id, id);
+            return { ...x, id, linkId: relinkedId(x.linkId, drag.linkMap) };
+          });
           clips = [...clips, ...copies];
         }
         const target = new Set(drag.dupe ? [...newIds.values()] : drag.ids);
@@ -344,7 +353,8 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
           }
           return { ...x, start: x.start + dt, trackId };
         });
-        for (const x of clips.filter((q) => target.has(q.id))) clips = clearRange(clips, x.trackId, x.start, clipEnd(x), target);
+        const relink = new Map<string, string>();
+        for (const x of clips.filter((q) => target.has(q.id))) clips = clearRange(clips, x.trackId, x.start, clipEnd(x), target, relink);
         return { ...b, clips };
       });
       return;
@@ -354,7 +364,8 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
       const m = base.media.find((x) => x.id === c.mediaId);
       const srcLimit = c.kind === 'media' && m && m.kind !== 'image' ? m.duration : Infinity;
       const minDur = 1 / fps;
-      const partners = base.clips.filter((x) => x.id === c.id || (c.linkId && x.linkId === c.linkId));
+      const lockedT = new Set(base.tracks.filter((x) => x.locked).map((x) => x.id));
+      const partners = base.clips.filter((x) => x.id === c.id || (c.linkId && x.linkId === c.linkId && !lockedT.has(x.trackId)));
       const partnerIds = new Set(partners.map((x) => x.id));
       let edgeT = drag.edge === 'l' ? c.start : clipEnd(c);
       let nt = edgeT + (e.clientX - drag.startX) / zoom;
@@ -809,7 +820,7 @@ function TrackHeader({ row }: { row: Row }) {
   return (
     <div className={`track-header ${t.kind}`} style={{ top: row.y, height: row.h }}>
       <div className="th-name">
-        <input value={t.name} onChange={(e) => useStore.getState().updateTrack(t.id, { name: e.target.value }, true)} onKeyDown={(e) => e.stopPropagation()} />
+        <TextField key={t.id} value={t.name} onCommit={(v) => useStore.getState().updateTrack(t.id, { name: v }, false)} />
       </div>
       <div className="th-buttons">
         <IconButton icon={t.locked ? 'lock' : 'unlock'} title={t.locked ? 'Unlock track' : 'Lock track'} active={t.locked} onClick={() => up({ locked: !t.locked })} size={13} />
@@ -921,7 +932,8 @@ export function changeSpeed(ids: string[], speed: number) {
       return { ...c, speed, duration: snapFrame(srcDur / speed, p.fps) };
     });
     // overwrite anything the longer clips now cover
-    for (const c of clips.filter((q) => all.has(q.id))) clips = clearRange(clips, c.trackId, c.start, clipEnd(c), all);
+    const relink = new Map<string, string>();
+    for (const c of clips.filter((q) => all.has(q.id))) clips = clearRange(clips, c.trackId, c.start, clipEnd(c), all, relink);
     return { ...p, clips };
   });
 }

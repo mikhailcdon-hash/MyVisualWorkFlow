@@ -86,6 +86,7 @@ input[type='color'] { padding: 0; width: 44px; height: 22px; background: none; }
 .media-dur { position: absolute; right: 3px; bottom: 3px; background: rgba(0, 0, 0, 0.7); font-size: 10px; padding: 1px 4px; border-radius: 3px; font-variant-numeric: tabular-nums; }
 .media-badge { position: absolute; left: 3px; top: 3px; background: rgba(0, 0, 0, 0.75); font-size: 10px; padding: 1px 5px; border-radius: 3px; color: var(--sel); }
 .media-badge.error { color: #ff8a80; }
+.media-badge.proxy-tag { color: #9fd3a8; font-size: 9px; opacity: 0.9; }
 .media-name { font-size: 11px; padding: 4px 2px 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; gap: 4px; align-items: center; }
 .empty-hint { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; color: var(--text-dim); padding: 20px; cursor: pointer; line-height: 1.5; }
 

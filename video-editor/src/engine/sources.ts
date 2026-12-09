@@ -6,10 +6,11 @@ import { mediaUrl } from '../api';
 import type { Layer, LayerSource } from './gl';
 import type { VisualItem } from './evaluate';
 import { titleCanvas, hexToRgb } from './titles';
-import { gradeChain } from '../model';
+import { choosePlayablePath, gradeChain } from '../model';
 
-export function playablePath(m: MediaItem) {
-  return m.proxyPath || m.path;
+/** File the preview plays: the proxy / optimized media when allowed (see choosePlayablePath). Export always uses m.path. */
+export function playablePath(m: MediaItem, useProxies: boolean) {
+  return choosePlayablePath(m, useProxies);
 }
 
 const solidCache = new Map<string, Uint8Array>();

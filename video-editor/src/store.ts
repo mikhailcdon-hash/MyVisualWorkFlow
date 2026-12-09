@@ -3,16 +3,17 @@
 import { create } from 'zustand';
 import type { Clip, MediaItem, Page, Project, Tool, Track, Transition, TitleData, ColorGrade, Marker, Still } from './types';
 import {
-  baseClip, clearRange, clipEnd, defaultGrade, defaultTitle, newProject, newTrack, projectDuration, rippleShift,
+  baseClip, clearRange, clipEnd, defaultGrade, defaultTitle, newProject, newTrack, projectDuration, relinkedId, rippleRemove,
   snapFrame, splitClip, uid, gapAt, trackClips,
 } from './model';
-import { patchNodeGrade } from './model';
+import { canDeleteOptimized, canGenerateOptimized, carryMediaState, patchNodeGrade } from './model';
 import {
   activeTimeline, addTimeline, deleteTimelineIn, duplicateTimelineIn, listTimelines, removeMediaEverywhere, renameTimelineIn,
   switchToTimeline, timelineView,
 } from './model';
 import type { TimelineView } from './model';
 import { api } from './api';
+import type { OptimizeOptions } from './api';
 
 export interface Toast { id: string; text: string; kind: 'info' | 'error' | 'success' }
 
@@ -42,6 +43,8 @@ interface State {
   zoom: number; // pixels per second
   scrollX: number;
   previewScale: number; // 1 = full, 0.5 = half resolution preview
+  /** Preview plays proxies / optimized media when available (off = originals, unless the codec can't play). Export always uses originals. */
+  useProxies: boolean;
   waveforms: Record<string, number[]>;
   toasts: Toast[];
   showShortcuts: boolean;
@@ -75,6 +78,10 @@ interface State {
   importPaths: (paths: string[]) => Promise<void>;
   removeMedia: (ids: string[]) => void;
   relinkCheck: () => Promise<void>;
+  /** Generate Optimized Media: H.264 playback copies for the given video items (even playable codecs). */
+  generateOptimized: (ids: string[]) => Promise<void>;
+  /** Delete Optimized Media made on request (required proxies are kept). */
+  deleteOptimized: (ids: string[]) => Promise<void>;
 
   // timeline
   setPlayhead: (t: number) => void;
@@ -123,6 +130,15 @@ interface State {
 }
 
 const HISTORY_LIMIT = 200;
+
+/** Optimized media: half the source size, at most 1920 wide, a keyframe on every frame (smooth scrubbing). */
+export const OPTIMIZE_OPTIONS: OptimizeOptions = { maxWidth: 1920, scale: 0.5, gop: 1 };
+
+/** `p` with the current proxy / file state of its media items (see carryMediaState). */
+function withMediaOf(p: Project, current: Project): Project {
+  const media = carryMediaState(p.media, current.media, p.removedMedia);
+  return media === p.media ? p : { ...p, media };
+}
 
 /** Every clip id that should move/delete together with `ids` (linked audio/video). */
 export function withLinked(p: Project, ids: string[]): string[] {
@@ -174,6 +190,7 @@ export const useStore = create<State>((set, get) => ({
   zoom: 60,
   scrollX: 0,
   previewScale: 1,
+  useProxies: true,
   waveforms: {},
   toasts: [],
   showShortcuts: false,
@@ -207,11 +224,14 @@ export const useStore = create<State>((set, get) => ({
     if (s.dragBase) { get().previewEdit(fn); get().endEdit(); }
     else get().commit(fn);
   },
-  beginEdit: () => set((s) => ({ dragBase: s.project })),
+  beginEdit: () => {
+    if (get().dragBase) get().endEdit(); // close a session that never finished (no empty history entry)
+    set((s) => ({ dragBase: s.project }));
+  },
   previewEdit: (fn) => {
     const base = get().dragBase;
     if (!base) return;
-    set({ project: fn(base) });
+    set({ project: withMediaOf(fn(base), get().project) });
   },
   endEdit: () => {
     const s = get();
@@ -221,19 +241,21 @@ export const useStore = create<State>((set, get) => ({
   },
   cancelEdit: () => {
     const s = get();
-    if (s.dragBase) set({ project: s.dragBase, dragBase: null });
+    if (s.dragBase) set({ project: withMediaOf(s.dragBase, s.project), dragBase: null });
   },
   undo: () => {
+    if (get().dragBase) get().endEdit(); // a pending live edit becomes the step that is undone
     const s = get();
     if (!s.past.length) return;
     const prev = s.past[s.past.length - 1];
-    set({ project: prev, past: s.past.slice(0, -1), future: [s.project, ...s.future], dirty: true });
+    set({ project: withMediaOf(prev, s.project), past: s.past.slice(0, -1), future: [s.project, ...s.future], dirty: true });
   },
   redo: () => {
+    if (get().dragBase) get().endEdit();
     const s = get();
     if (!s.future.length) return;
     const [next, ...rest] = s.future;
-    set({ project: next, future: rest, past: [...s.past, s.project], dirty: true });
+    set({ project: withMediaOf(next, s.project), future: rest, past: [...s.past, s.project], dirty: true });
   },
 
   loadProject: (p, path) => {
@@ -293,10 +315,57 @@ export const useStore = create<State>((set, get) => ({
   },
   relinkCheck: async () => {
     if (!api.available) return;
+    const patch = (id: string, m: Partial<MediaItem>) =>
+      set((s) => ({ project: { ...s.project, media: s.project.media.map((x) => (x.id === id ? { ...x, ...m } : x)) } }));
+    // the codec can't be previewed without a proxy: (re)make the required one
+    const makeProxy = (m: MediaItem) => {
+      patch(m.id, { status: 'proxy', progress: 0 });
+      api.proxy(m.id, m.path, m.duration)
+        .then((proxyPath) => patch(m.id, { proxyPath, status: 'ready', progress: undefined }))
+        .catch((e: any) => patch(m.id, { status: 'error', error: String(e?.message || e), progress: undefined }));
+    };
     for (const m of get().project.media) {
       const ok = await api.exists(m.path);
-      if (!ok) set((s) => ({ project: { ...s.project, media: s.project.media.map((x) => (x.id === m.id ? { ...x, status: 'missing' } : x)) } }));
+      if (!ok) patch(m.id, { status: 'missing' });
+      // A proxy / optimized media file that is gone (cache cleared, other machine):
+      // fall back to the original instead of failing to play.
+      if (m.proxyPath && !(await api.exists(m.proxyPath))) {
+        patch(m.id, { proxyPath: undefined, proxyOptional: undefined });
+        if (ok && m.needsProxy) makeProxy(m);
+      } else if (ok && m.needsProxy && !m.proxyPath) {
+        // saved while its required proxy was still being made
+        makeProxy(m);
+      }
     }
+  },
+  generateOptimized: async (ids) => {
+    const todo = get().project.media.filter((m) => ids.includes(m.id) && canGenerateOptimized(m));
+    if (!todo.length) { get().toast('Optimized media can be generated for video clips that have none yet'); return; }
+    const patch = (id: string, m: Partial<MediaItem>) =>
+      set((s) => ({ project: { ...s.project, media: s.project.media.map((x) => (x.id === id ? { ...x, ...m } : x)) } }));
+    get().toast(todo.length === 1 ? `Generating optimized media for ${todo[0].name}` : `Generating optimized media for ${todo.length} clips`);
+    for (const m of todo) {
+      patch(m.id, { status: 'proxy', progress: 0 });
+      try {
+        const proxyPath = await api.optimize(m.id, m.path, m.duration, OPTIMIZE_OPTIONS);
+        patch(m.id, { proxyPath, proxyOptional: true, status: 'ready', progress: undefined });
+        set({ dirty: true });
+      } catch (e: any) {
+        // the original still plays: just report it
+        patch(m.id, { status: 'ready', progress: undefined });
+        get().toast(`Could not optimize ${m.name}: ${e?.message || e}`, 'error');
+      }
+    }
+  },
+  deleteOptimized: async (ids) => {
+    const todo = get().project.media.filter((m) => ids.includes(m.id) && canDeleteOptimized(m));
+    if (!todo.length) return;
+    for (const m of todo) {
+      set((s) => ({ project: { ...s.project, media: s.project.media.map((x) => (x.id === m.id ? { ...x, proxyPath: undefined, proxyOptional: undefined } : x)) }, dirty: true }));
+      // the file may be shared with another item of the same source: only delete it when nothing uses it
+      if (!get().project.media.some((x) => x.proxyPath === m.proxyPath)) await api.deleteOptimized(m.proxyPath!).catch(() => false);
+    }
+    get().toast(todo.length === 1 ? `Deleted optimized media for ${todo[0].name}` : `Deleted optimized media for ${todo.length} clips`);
   },
 
   setPlayhead: (t) => set({ playhead: Math.max(0, t) }),
@@ -314,8 +383,9 @@ export const useStore = create<State>((set, get) => ({
     const srcOut = opts.srcOut ?? (m.kind === 'image' ? srcIn + 5 : m.duration);
     const dur = snapFrame(Math.max(1 / fps, srcOut - srcIn), fps) || 5;
     const freeOn = (tid: string) => !p.clips.some((c) => c.trackId === tid && c.start < start + dur - 1e-6 && clipEnd(c) > start + 1e-6);
-    let vTrack = p.tracks.find((t) => t.id === opts.trackId && t.kind === 'video') || [...p.tracks].reverse().find((t) => t.kind === 'video' && !t.locked);
-    let aTrack = p.tracks.find((t) => t.id === opts.trackId && t.kind === 'audio') || p.tracks.find((t) => t.kind === 'audio' && !t.locked);
+    // a locked target track is treated like an unknown one (falls back to a free track)
+    let vTrack = p.tracks.find((t) => t.id === opts.trackId && t.kind === 'video' && !t.locked) || [...p.tracks].reverse().find((t) => t.kind === 'video' && !t.locked);
+    let aTrack = p.tracks.find((t) => t.id === opts.trackId && t.kind === 'audio' && !t.locked) || p.tracks.find((t) => t.kind === 'audio' && !t.locked);
     let extraTrack: Track | null = null;
     if (opts.onTop && isVisual) {
       // "Place on top": the lowest video track above which the range is free, or a new track
@@ -333,15 +403,21 @@ export const useStore = create<State>((set, get) => ({
     if (!newClips.length) return;
     s.commit((proj) => {
       let clips = proj.clips;
+      // right pieces of linked clips cut by this edit get a new link id per group
+      const relink = new Map<string, string>();
       if (opts.insert) {
-        const tracks = new Set(proj.tracks.map((t) => t.id));
-        for (const c of clips) if (c.start < start && clipEnd(c) > start + 1e-6) {
+        // locked tracks are neither split nor pushed
+        const tracks = new Set(proj.tracks.filter((t) => !t.locked).map((t) => t.id));
+        for (const c of clips) if (tracks.has(c.trackId) && c.start < start && clipEnd(c) > start + 1e-6) {
           const parts = splitClip(c, start);
-          if (parts) clips = clips.flatMap((x) => (x.id === c.id ? parts : [x]));
+          if (parts) {
+            const [left, right] = parts;
+            clips = clips.flatMap((x) => (x.id === c.id ? [left, { ...right, linkId: relinkedId(right.linkId, relink) }] : [x]));
+          }
         }
         clips = clips.map((c) => (tracks.has(c.trackId) && c.start >= start - 1e-6 ? { ...c, start: c.start + dur } : c));
       } else {
-        for (const nc of newClips) clips = clearRange(clips, nc.trackId, nc.start, nc.start + nc.duration, new Set());
+        for (const nc of newClips) clips = clearRange(clips, nc.trackId, nc.start, nc.start + nc.duration, new Set(), relink);
       }
       return { ...proj, tracks: extraTrack ? [extraTrack, ...proj.tracks] : proj.tracks, clips: [...clips, ...newClips] };
     });
@@ -400,9 +476,8 @@ export const useStore = create<State>((set, get) => ({
     get().commit((proj) => {
       let clips = proj.clips.filter((c) => !victims.some((v) => v.id === c.id));
       if (ripple) {
-        // ripple each affected track by the removed range (process from right to left)
-        const sorted = [...victims].sort((a, b) => b.start - a.start);
-        for (const v of sorted) clips = rippleShift(clips, new Set([v.trackId]), clipEnd(v), v.duration);
+        // ripple each affected track by the removed ranges; linked partners follow
+        clips = rippleRemove(clips, victims.map((v) => ({ trackId: v.trackId, from: clipEnd(v), amount: v.duration })), locked);
       }
       return { ...proj, clips };
     });
@@ -444,7 +519,8 @@ export const useStore = create<State>((set, get) => ({
     });
     get().commit((proj) => {
       let clips = proj.clips;
-      for (const c of copies) clips = clearRange(clips, c.trackId, c.start, clipEnd(c), new Set());
+      const relink = new Map<string, string>();
+      for (const c of copies) clips = clearRange(clips, c.trackId, c.start, clipEnd(c), new Set(), relink);
       return { ...proj, clips: [...clips, ...copies] };
     });
     set({ selection: copies.map((c) => c.id) });
@@ -453,7 +529,9 @@ export const useStore = create<State>((set, get) => ({
     const p = get().project;
     const g = gapAt(p, trackId, t);
     if (!g) return;
-    get().commit((proj) => ({ ...proj, clips: rippleShift(proj.clips, new Set([trackId]), g.end, g.end - g.start) }));
+    const locked = new Set(p.tracks.filter((x) => x.locked).map((x) => x.id));
+    if (locked.has(trackId)) return;
+    get().commit((proj) => ({ ...proj, clips: rippleRemove(proj.clips, [{ trackId, from: g.end, amount: g.end - g.start }], locked) }));
   },
   linkToggle: (ids) => {
     const p = get().project;

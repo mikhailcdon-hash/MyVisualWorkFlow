@@ -126,10 +126,24 @@ export function trackClips(p: Project, trackId: string) {
 }
 
 /**
+ * The link id for the new right-hand piece of a clip that was cut in two: one
+ * fresh id per original link group, shared through `relink` across every cut of
+ * the same edit, so right pieces stay linked to each other and not to the left ones.
+ */
+export function relinkedId(linkId: string | undefined, relink: Map<string, string>): string | undefined {
+  if (!linkId) return linkId;
+  let id = relink.get(linkId);
+  if (!id) { id = uid(); relink.set(linkId, id); }
+  return id;
+}
+
+/**
  * Make room on a track for the time range [start, end) by trimming, splitting or
  * removing whatever is there (an "overwrite" edit). `ignore` clips are untouched.
+ * Pass the same `relink` map to every clearRange call of one edit so split-off
+ * right pieces of linked clips get a new shared link id (see relinkedId).
  */
-export function clearRange(clips: Clip[], trackId: string, start: number, end: number, ignore: Set<string>): Clip[] {
+export function clearRange(clips: Clip[], trackId: string, start: number, end: number, ignore: Set<string>, relink: Map<string, string> = new Map()): Clip[] {
   const out: Clip[] = [];
   for (const c of clips) {
     if (c.trackId !== trackId || ignore.has(c.id)) { out.push(c); continue; }
@@ -139,7 +153,7 @@ export function clearRange(clips: Clip[], trackId: string, start: number, end: n
     if (cs < start && ce > end) {
       // split around the range
       const left = { ...c, duration: start - cs };
-      const right = { ...c, id: uid(), start: end, in: c.in + (end - cs) * c.speed, duration: ce - end, transitionIn: undefined, keyframes: shiftKeyframes(c, end - cs) };
+      const right = { ...c, id: uid(), start: end, in: c.in + (end - cs) * c.speed, duration: ce - end, transitionIn: undefined, keyframes: shiftKeyframes(c, end - cs), linkId: relinkedId(c.linkId, relink) };
       out.push(left, right);
       continue;
     }
@@ -185,6 +199,47 @@ export function snapTime(t: number, points: number[], tol: number): { t: number;
 /** Close gaps after deleting: shift every clip on `trackIds` that starts at/after `from` left by `amount`. */
 export function rippleShift(clips: Clip[], trackIds: Set<string>, from: number, amount: number): Clip[] {
   return clips.map((c) => (trackIds.has(c.trackId) && c.start >= from - 1e-6 ? { ...c, start: Math.max(0, c.start - amount) } : c));
+}
+
+/** A removed range for rippleRemove: clips on `trackId` starting at/after `from` move left by `amount`. */
+export interface RippleCut { trackId: string; from: number; amount: number }
+
+/**
+ * Ripple after removing ranges (ripple delete, close gap): every clip on a cut's
+ * track that starts at/after the cut moves left by the cut's amount (cuts add
+ * up). Linked partners of a moved clip on other tracks move by the same amount,
+ * so audio/video stay in sync. Clips on `locked` tracks never move.
+ */
+export function rippleRemove(clips: Clip[], cuts: RippleCut[], locked: Set<string> = new Set()): Clip[] {
+  const shift = new Map<string, number>();
+  for (const c of clips) {
+    if (locked.has(c.trackId)) continue;
+    let d = 0;
+    for (const k of cuts) if (k.trackId === c.trackId && c.start >= k.from - 1e-6) d += k.amount;
+    if (d) shift.set(c.id, d);
+  }
+  const linkShift = new Map<string, number>();
+  for (const c of clips) if (c.linkId && shift.has(c.id) && !linkShift.has(c.linkId)) linkShift.set(c.linkId, shift.get(c.id)!);
+  for (const c of clips) {
+    if (shift.has(c.id) || !c.linkId || locked.has(c.trackId)) continue;
+    const d = linkShift.get(c.linkId);
+    if (d) shift.set(c.id, d);
+  }
+  if (!shift.size) return clips;
+  return clips.map((c) => (shift.has(c.id) ? { ...c, start: Math.max(0, c.start - shift.get(c.id)!) } : c));
+}
+
+/**
+ * The largest scale a clip is drawn at: its transform scale and every scale
+ * keyframe, ×1.4 when a zoom transition scales it up (the zoom out of this clip
+ * into the next one on its track) or in. Used to pick the export decode size.
+ */
+export function maxDrawScale(c: Clip, clips: Clip[]): number {
+  let s = c.transform.scale;
+  for (const k of c.keyframes?.scale || []) s = Math.max(s, k.v);
+  const zoomOut = clips.some((x) => x.id !== c.id && x.trackId === c.trackId && x.transitionIn?.type === 'zoom' && Math.abs(x.start - clipEnd(c)) < 1e-3);
+  if (zoomOut || c.transitionIn?.type === 'zoom') s *= 1.4;
+  return s;
 }
 
 /** Find the gap (empty space) on a track around time t, or null. */
@@ -733,6 +788,9 @@ export function removeMediaEverywhere(p: Project, ids: Iterable<string>): Projec
   const timelines = p.timelines?.map((t) => (t.clips.every(keep) ? t : { ...t, clips: t.clips.filter(keep) }));
   const out: Project = { ...p, media: p.media.filter((m) => !gone.has(m.id)), clips: p.clips.filter(keep) };
   if (timelines) out.timelines = timelines;
+  // remembered so redo / later snapshots keep these deleted (see carryMediaState)
+  const removed = p.media.filter((m) => gone.has(m.id)).map((m) => m.id);
+  if (removed.length) out.removedMedia = [...(p.removedMedia || []), ...removed];
   return out;
 }
 
@@ -811,4 +869,57 @@ export function propKeyTimes(c: Clip, props: readonly KeyProp[]): number[] {
   const set = new Set<number>();
   for (const p of props) for (const k of c.keyframes?.[p] || []) set.add(+(c.start + k.t).toFixed(5));
   return [...set].sort((a, b) => a - b);
+}
+
+// ---------- optimized media / proxies ----------
+
+/**
+ * The file the preview should play for `m`. With `useProxies` off the original
+ * is used, except for media whose codec the preview can't decode (needsProxy).
+ */
+export function choosePlayablePath(m: Pick<MediaItem, 'path' | 'proxyPath' | 'needsProxy'>, useProxies: boolean): string {
+  if (m.proxyPath && (useProxies || m.needsProxy)) return m.proxyPath;
+  return m.path;
+}
+
+/** "Generate Optimized Media" applies: a ready, online video without any proxy yet. */
+export function canGenerateOptimized(m: MediaItem): boolean {
+  return m.kind === 'video' && m.status === 'ready' && !m.proxyPath;
+}
+
+/** "Delete Optimized Media" applies: the proxy was made on request (required proxies are kept). */
+export function canDeleteOptimized(m: MediaItem): boolean {
+  return !!(m.proxyOptional && m.proxyPath && !m.needsProxy && m.status !== 'proxy');
+}
+
+/**
+ * The media pool isn't undoable (imports, proxies, probe results happen outside
+ * history): when a project snapshot comes back (undo, redo, live-edit preview)
+ * it takes the *current* version of each of its media items, and media imported
+ * after the snapshot was taken is appended, so undo never loses an import nor
+ * revives a stale import placeholder or deleted optimized media. Ids listed in
+ * `removed` (the snapshot's removedMedia: deliberately deleted by Remove Media
+ * before it) stay deleted. Returns `target` itself when nothing differs.
+ */
+export function carryMediaState(target: MediaItem[], current: MediaItem[], removed?: readonly string[]): MediaItem[] {
+  if (target === current) return target;
+  const cur = new Map(current.map((m) => [m.id, m]));
+  let changed = false;
+  const out = target.map((m) => {
+    const c = cur.get(m.id);
+    if (!c || c === m || sameMediaItem(c, m)) return m;
+    changed = true;
+    return c;
+  });
+  const have = new Set(target.map((m) => m.id));
+  const gone = new Set(removed || []);
+  for (const c of current) if (!have.has(c.id) && !gone.has(c.id)) { out.push(c); changed = true; }
+  return changed ? out : target;
+}
+
+/** Shallow equality of two media items (every field identical). */
+function sameMediaItem(a: MediaItem, b: MediaItem): boolean {
+  const ka = Object.keys(a) as (keyof MediaItem)[];
+  if (ka.length !== Object.keys(b).length) return false;
+  return ka.every((k) => a[k] === b[k]);
 }

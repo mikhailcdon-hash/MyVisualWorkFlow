@@ -1,9 +1,9 @@
 // Media pool (imported files) and the effects library (transitions, titles, generators).
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useStore } from '../store';
 import { api, mediaUrl } from '../api';
 import type { MediaItem, TransitionType, TitleData } from '../types';
-import { formatTC } from '../model';
+import { canDeleteOptimized, canGenerateOptimized, formatTC } from '../model';
 import { Icon, IconButton } from './ui';
 import { exportSrt, importSrt } from '../subtitles';
 import HistoryPanel from './HistoryPanel';
@@ -34,11 +34,19 @@ function MediaPool() {
   const fps = useStore((s) => s.project.fps);
   const [view, setView] = useState<'grid' | 'list'>('grid');
   const [filter, setFilter] = useState('');
+  const [menu, setMenu] = useState<{ x: number; y: number; ids: string[] } | null>(null);
   const shown = media.filter((m) => m.name.toLowerCase().includes(filter.toLowerCase()));
   const select = (id: string, e: React.MouseEvent) => {
     const s = useStore.getState();
     if (e.metaKey || e.ctrlKey) s.set({ selectedMedia: selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id] });
     else s.set({ selectedMedia: [id] });
+  };
+  const openMenu = (id: string, e: React.MouseEvent) => {
+    e.preventDefault();
+    // right-click on a selected item acts on the whole selection, otherwise on that item alone
+    const ids = selected.includes(id) ? selected : [id];
+    if (!selected.includes(id)) useStore.getState().set({ selectedMedia: [id] });
+    setMenu({ x: e.clientX, y: e.clientY, ids });
   };
   return (
     <div className="media-pool">
@@ -57,14 +65,55 @@ function MediaPool() {
         </div>
       ) : (
         <div className={`pool-items ${view}`}>
-          {shown.map((m) => <MediaCard key={m.id} m={m} fps={fps} selected={selected.includes(m.id)} onSelect={select} />)}
+          {shown.map((m) => <MediaCard key={m.id} m={m} fps={fps} selected={selected.includes(m.id)} onSelect={select} onMenu={openMenu} />)}
         </div>
       )}
+      {menu && <MediaMenu {...menu} onClose={() => setMenu(null)} />}
     </div>
   );
 }
 
-function MediaCard({ m, fps, selected, onSelect }: { m: MediaItem; fps: number; selected: boolean; onSelect: (id: string, e: React.MouseEvent) => void }) {
+/** Right-click menu of media pool items (acts on every item in `ids`). */
+function MediaMenu({ x, y, ids, onClose }: { x: number; y: number; ids: string[]; onClose: () => void }) {
+  const media = useStore((s) => s.project.media);
+  useEffect(() => {
+    const close = () => onClose();
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
+    window.addEventListener('pointerdown', close);
+    window.addEventListener('keydown', key, true);
+    window.addEventListener('blur', close);
+    return () => { window.removeEventListener('pointerdown', close); window.removeEventListener('keydown', key, true); window.removeEventListener('blur', close); };
+  }, [onClose]);
+  const items = media.filter((m) => ids.includes(m.id));
+  if (!items.length) return null;
+  const s = useStore.getState;
+  const optimizable = items.filter(canGenerateOptimized);
+  const deletable = items.filter(canDeleteOptimized);
+  const n = (k: number) => (items.length > 1 && k ? ` (${k})` : '');
+  const item = (label: string, fn: () => void, disabled = false, title?: string) => (
+    <div className={`menu-item ${disabled ? 'disabled' : ''}`} title={title}
+      onPointerDown={(e) => { e.stopPropagation(); if (disabled) return; onClose(); fn(); }}>
+      <span>{label}</span>
+    </div>
+  );
+  const why = items.some((m) => m.status === 'proxy') ? 'Optimizing…'
+    : items.every((m) => m.kind !== 'video') ? 'Only video clips can be optimized'
+    : 'Already has optimized media or a proxy';
+  return (
+    <div className="ctx-menu media-menu" style={{ left: Math.min(x, window.innerWidth - 230), top: Math.min(y, window.innerHeight - 160) }}
+      onPointerDown={(e) => e.stopPropagation()} onContextMenu={(e) => e.preventDefault()}>
+      {item(`Generate Optimized Media${n(optimizable.length)}`, () => s().generateOptimized(optimizable.map((m) => m.id)), !optimizable.length,
+        optimizable.length ? 'Make a half-resolution (max 1920 wide) all-intra H.264 copy for smooth playback and scrubbing. Export still uses the original.' : why)}
+      {item(`Delete Optimized Media${n(deletable.length)}`, () => s().deleteOptimized(deletable.map((m) => m.id)), !deletable.length,
+        deletable.length ? 'Delete the generated copy and play the original file' : 'No optimized media made on request (required proxies are kept)')}
+      <div className="menu-sep" />
+      {item(/Mac/i.test(navigator.platform) ? 'Reveal in Finder' : 'Show in Folder', () => { api.reveal(items[0].path).catch(() => {}); })}
+      {item(`Remove from Project${n(items.length)}`, () => s().removeMedia(items.map((m) => m.id)))}
+    </div>
+  );
+}
+
+function MediaCard({ m, fps, selected, onSelect, onMenu }: { m: MediaItem; fps: number; selected: boolean; onSelect: (id: string, e: React.MouseEvent) => void; onMenu: (id: string, e: React.MouseEvent) => void }) {
   const icon = m.kind === 'audio' ? 'music' : m.kind === 'image' ? 'image' : 'film';
   const ready = m.status === 'ready' || m.status === 'proxy';
   const [hover, setHover] = React.useState<number | null>(null); // 0..1 skim position
@@ -81,6 +130,7 @@ function MediaCard({ m, fps, selected, onSelect }: { m: MediaItem; fps: number; 
         e.dataTransfer.effectAllowed = 'copy';
       }}
       onClick={(e) => onSelect(m.id, e)}
+      onContextMenu={(e) => onMenu(m.id, e)}
       onDoubleClick={() => ready && useStore.getState().openInSource(m.id)}
       title={`${m.path}\n${m.width ? `${m.width}×${m.height} ` : ''}${m.videoCodec || ''} ${m.audioCodec || ''}${m.fps ? ` ${m.fps.toFixed(2)}fps` : ''}`}
     >
@@ -93,6 +143,7 @@ function MediaCard({ m, fps, selected, onSelect }: { m: MediaItem; fps: number; 
         {m.kind !== 'image' && m.duration > 0 && <span className="media-dur">{formatTC(m.duration, fps)}</span>}
         {m.status === 'loading' && <span className="media-badge">Analyzing…</span>}
         {m.status === 'proxy' && <span className="media-badge">Optimizing {Math.round((m.progress || 0) * 100)}%</span>}
+        {m.status === 'ready' && m.proxyPath && <span className="media-badge proxy-tag" title={m.proxyOptional ? 'Optimized media available (toggle with Proxy in the viewer)' : 'Plays from a proxy (this codec cannot be previewed directly)'}>{m.proxyOptional ? 'Optimized' : 'Proxy'}</span>}
         {m.status === 'missing' && <span className="media-badge error">Offline</span>}
         {m.status === 'error' && <span className="media-badge error" title={m.error}>Error</span>}
       </div>

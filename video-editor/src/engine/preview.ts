@@ -53,7 +53,7 @@ export class PreviewEngine {
       this.needsDraw = true;
     });
     this.unsub = useStore.subscribe((s, prev) => {
-      if (s.project !== prev.project || s.playhead !== prev.playhead || s.previewScale !== prev.previewScale || s.compareSplit !== prev.compareSplit || s.page !== prev.page) this.needsDraw = true;
+      if (s.project !== prev.project || s.playhead !== prev.playhead || s.previewScale !== prev.previewScale || s.compareSplit !== prev.compareSplit || s.page !== prev.page || s.useProxies !== prev.useProxies) this.needsDraw = true;
     });
     this.loop = this.loop.bind(this);
     this.raf = requestAnimationFrame(this.loop);
@@ -113,8 +113,14 @@ export class PreviewEngine {
     return b;
   }
 
+  private dropBus(trackId: string, b: TrackBus) {
+    for (const v of [...this.voices.entries()]) if (v[1].trackId === trackId) this.dropVoice(v[0]);
+    for (const n of [b.gain, b.hpf, b.low, b.mid, b.high, b.comp, b.pan, b.analyser]) n.disconnect();
+    this.buses.delete(trackId);
+  }
+
   private voice(c: Clip, m: MediaItem): AudioVoice {
-    const path = playablePath(m);
+    const path = playablePath(m, useStore.getState().useProxies);
     let v = this.voices.get(c.id);
     if (v && (v.mediaPath !== path || v.trackId !== c.trackId)) { this.dropVoice(c.id); v = undefined; }
     if (v) return v;
@@ -165,9 +171,13 @@ export class PreviewEngine {
 
   // ---------- video elements ----------
   private video(c: Clip, m: MediaItem) {
-    const path = playablePath(m);
+    const path = playablePath(m, useStore.getState().useProxies);
     let v = this.videos.get(c.id);
-    if (v && v.path !== path) { this.dropVideo(c.id); v = undefined; }
+    // Source swapped (proxy toggle, optimized media made/deleted): start the new
+    // element at the same source time and keep showing the last uploaded frame
+    // (the GL texture is kept) until it has decoded, so the viewer doesn't flash.
+    let carry: { time: number; uploaded: boolean } | null = null;
+    if (v && v.path !== path) { carry = { time: v.el.currentTime, uploaded: v.uploaded }; this.dropVideo(c.id, true); v = undefined; }
     if (!v) {
       const el = document.createElement('video');
       el.crossOrigin = 'anonymous';
@@ -175,22 +185,24 @@ export class PreviewEngine {
       el.preload = 'auto';
       el.playsInline = true;
       el.src = mediaUrl(path);
+      if (carry) el.currentTime = carry.time;
       el.addEventListener('seeked', () => { this.needsDraw = true; });
       el.addEventListener('loadeddata', () => { this.needsDraw = true; });
-      v = { el, path, uploaded: false, lastUse: performance.now() };
+      v = { el, path, uploaded: carry?.uploaded ?? false, lastUse: performance.now() };
       this.videos.set(c.id, v);
     }
     v.lastUse = performance.now();
     return v;
   }
 
-  private dropVideo(id: string) {
+  private dropVideo(id: string, keepTexture = false) {
     const v = this.videos.get(id);
     if (!v) return;
     v.el.pause();
     v.el.removeAttribute('src');
     v.el.load();
     this.videos.delete(id);
+    if (keepTexture) return;
     this.renderer.forget(id);
     this.renderer.forget(id + ':out');
   }
@@ -276,6 +288,8 @@ export class PreviewEngine {
       }
     }
     for (const [id, v] of this.voices) if (!audible.has(id) && !v.el.paused) v.el.pause();
+    // release the buses of tracks that no longer exist (deleted, other timeline)
+    if (this.buses.size) for (const [id, b] of this.buses) if (!p.tracks.some((tr) => tr.id === id)) this.dropBus(id, b);
 
     // video
     const visual = evaluateVisual(p, t);
