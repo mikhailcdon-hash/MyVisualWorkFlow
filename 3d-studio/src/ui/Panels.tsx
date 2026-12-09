@@ -9,7 +9,8 @@ import { PRIMITIVES, PrimitiveKind } from '../core/primitives';
 import { SceneObject, childrenOf } from '../core/doc';
 import { Icon, ShapeIcon } from './icons';
 import { NumberField, Check } from './widgets';
-import { engine, toggleHole, deleteSelection, addSculptDetail } from './actions';
+import { engine, toggleHole, deleteSelection, addSculptDetail, saveAsPart, insertSavedPart, deleteSavedPart, exportPartsLibrary, importPartsLibrary } from './actions';
+import { loadSavedParts, SavedPart } from '../core/parts';
 import { BrushType, BRUSH_LABELS } from '../viewport/sculpt';
 import { isMac } from '../io/platform';
 
@@ -203,6 +204,7 @@ export function Library() {
         </button>
       </div>
       <div className="lib-opts"><Check checked={asHole} onChange={setAsHole} label="Add as hole" /></div>
+      <MyParts />
       <div className="panel-title">Add</div>
       <div className="add-list">
         <button onClick={() => useApp.getState().runOp(Ops.addLight, { type: 'point' })}><Icon.light /> Point light</button>
@@ -212,6 +214,40 @@ export function Library() {
         <button onClick={() => useApp.getState().runOp(Ops.addCamera, {})}><Icon.camera /> Camera</button>
       </div>
     </div>
+  );
+}
+
+function MyParts() {
+  const [parts, setParts] = useState<SavedPart[]>(() => loadSavedParts());
+  const hasSel = useApp((s) => s.selected.length > 0 && s.mode === 'object');
+  useEffect(() => {
+    const on = () => setParts(loadSavedParts());
+    window.addEventListener('facet-parts', on);
+    window.addEventListener('storage', on);
+    return () => { window.removeEventListener('facet-parts', on); window.removeEventListener('storage', on); };
+  }, []);
+  return (
+    <>
+      <div className="panel-title">My parts <span className="muted">
+        <button className="linkish" title="Import a parts library file" onClick={() => importPartsLibrary()}>Import</button>
+        {parts.length > 0 && <button className="linkish" title="Save all your parts to a file (backup or share)" onClick={() => exportPartsLibrary()}>Export</button>}
+      </span></div>
+      {parts.length > 0 && (
+        <div className="shape-grid parts">
+          {parts.map((p) => (
+            <div key={p.id} className="shape part" draggable title={`${p.name}: click to add, or drag onto the workplane`}
+              onDragStart={(e) => { e.dataTransfer.setData('application/x-facet-part', p.id); e.dataTransfer.effectAllowed = 'copy'; }}
+              onClick={() => insertSavedPart(p.id)}>
+              {p.thumb ? <img src={p.thumb} width={44} height={44} alt="" draggable={false} /> : <Icon.cube />}
+              <span>{p.name}</span>
+              <button className="del" title="Remove from My parts" onClick={(e) => { e.stopPropagation(); deleteSavedPart(p.id); }}>✕</button>
+            </div>
+          ))}
+        </div>
+      )}
+      <button className="save-part" disabled={!hasSel} onClick={() => saveAsPart()}
+        title="Save the selected objects as a reusable part">＋ Save selection as part</button>
+    </>
   );
 }
 

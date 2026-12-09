@@ -234,3 +234,82 @@ export function printCheck(doc: Doc, ids: string[] | null): PrintReport[] {
 
 import * as meshMod from '../core/mesh';
 export { emptyEditSel };
+
+// ------------------------------------------------------------ copy / paste and "My parts"
+import { extractPart, insertPart, PartData, loadSavedParts, storeSavedParts } from '../core/parts';
+
+const CLIP_KEY = 'facet.clipboard.v1';
+
+export function copySelection(cut = false) {
+  const s = st();
+  if (s.mode !== 'object' || !s.selected.length) return;
+  const part = extractPart(s.doc, s.selected);
+  if (!part) return;
+  // keep the original spot so pasting into the same place is possible later
+  localStorage.setItem(CLIP_KEY, JSON.stringify(part));
+  if (cut) deleteSelection();
+  s.toast(`${cut ? 'Cut' : 'Copied'} ${s.selected.length} object(s). Paste with ${navigator.platform.includes('Mac') ? '⌘' : 'Ctrl+'}V, also in another project.`);
+}
+
+export function paste() {
+  const s = st();
+  let part: PartData | null = null;
+  try { part = JSON.parse(localStorage.getItem(CLIP_KEY) || 'null'); } catch { part = null; }
+  if (!part) { s.toast('Nothing to paste'); return; }
+  if (s.mode !== 'object') s.set({ mode: 'object' });
+  s.runOp({ ...insertPart, label: 'Paste' }, { part });
+}
+
+export function saveAsPart(name?: string) {
+  const s = st();
+  if (!s.selected.length) { s.toast('Select what you want to save as a part'); return; }
+  if (!name) { s.set({ dialog: 'savePart' }); return; }
+  const part = extractPart(s.doc, s.selected, name);
+  if (!part) return;
+  const items: { mesh: any; color: string }[] = [];
+  const ids = new Set<string>();
+  for (const id of s.selected) { ids.add(id); for (const c of descendantsOf(s.doc, id)) ids.add(c); }
+  for (const id of ids) {
+    const o = s.doc.objects[id];
+    if (o?.mesh && o.visible && !o.hole) items.push({ mesh: evaluatedWorld(s.doc, id), color: (o.material && s.doc.materials[o.material]?.color) || '#9aa3ae' });
+  }
+  const thumb = engine?.thumbnail(items) || undefined;
+  const list = loadSavedParts();
+  list.unshift({ id: Ops.uid('part'), name, thumb, data: part, created: Date.now() });
+  storeSavedParts(list);
+  s.set({ libraryOpen: true });
+  s.toast(`Saved "${name}" to My parts (left panel)`);
+}
+
+export function insertSavedPart(id: string, at?: [number, number, number]) {
+  const p = loadSavedParts().find((x) => x.id === id);
+  if (!p) return;
+  const s = st();
+  if (s.mode !== 'object') s.set({ mode: 'object' });
+  s.runOp({ ...insertPart, label: `Insert ${p.name}` }, { part: p.data, at });
+}
+
+export function deleteSavedPart(id: string) {
+  storeSavedParts(loadSavedParts().filter((x) => x.id !== id));
+}
+
+/** Export / import the whole parts library as a file (to back it up or share it). */
+export async function exportPartsLibrary() {
+  const list = loadSavedParts();
+  if (!list.length) { st().toast('My parts is empty'); return; }
+  await saveFile('my-parts.facetparts', JSON.stringify({ facetParts: 1, parts: list }), [{ name: 'Facet parts library', extensions: ['facetparts'] }]);
+}
+export async function importPartsLibrary() {
+  const files = await openFiles([{ name: 'Facet parts library', extensions: ['facetparts'] }]);
+  for (const f of files) {
+    try {
+      const j = JSON.parse(new TextDecoder().decode(f.data));
+      const incoming = (j.parts ?? []) as ReturnType<typeof loadSavedParts>;
+      const list = loadSavedParts();
+      const have = new Set(list.map((p) => p.id));
+      storeSavedParts([...incoming.filter((p) => !have.has(p.id)), ...list]);
+      st().toast(`Added ${incoming.length} part(s)`);
+    } catch (e) { alert(`Could not read ${f.name}: ${(e as Error).message}`); }
+  }
+}
+import { descendants as descendantsOf } from '../core/doc';

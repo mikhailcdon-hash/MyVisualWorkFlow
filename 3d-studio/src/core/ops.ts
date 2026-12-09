@@ -20,7 +20,7 @@ import { textMesh, TextParams } from './text';
 
 export const uid = (prefix = 'o') => `${prefix}_${nanoid(8)}`;
 
-function uniqueName(doc: Doc, base: string): string {
+export function uniqueName(doc: Doc, base: string): string {
   const names = new Set(Object.values(doc.objects).map((o) => o.name));
   if (!names.has(base)) return base;
   const root = base.replace(/\.\d+$/, '');
@@ -53,7 +53,10 @@ const sel = (out: OpOutput, ids: string[]): OpOutput => ({ ...out, selected: ids
  */
 function freeSpot(doc: Doc, mesh: MeshData, hh: number): Vec3 {
   const b = bounds(mesh);
-  const w = b.max[0] - b.min[0], d = b.max[1] - b.min[1];
+  return freeSpotWD(doc, b.max[0] - b.min[0], b.max[1] - b.min[1], hh);
+}
+
+export function freeSpotWD(doc: Doc, w: number, d: number, hh: number): Vec3 {
   const boxes = Object.keys(doc.objects).filter((id) => doc.objects[id].mesh && doc.objects[id].visible).map((id) => bounds(evaluatedWorld(doc, id)));
   const gap = 5;
   const overlaps = (x: number, y: number) => boxes.some((o) =>

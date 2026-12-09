@@ -35,6 +35,13 @@ export function App() {
         } else await A.importData(f.name, await f.arrayBuffer());
       }
     };
+    // copy / cut / paste of objects (the Electron Edit menu sends these as clipboard events)
+    const isField = (t: EventTarget | null) => !!t && ['INPUT', 'TEXTAREA', 'SELECT'].includes((t as HTMLElement).tagName);
+    const onCopy = (e: ClipboardEvent) => { if (isField(e.target) || useApp.getState().mode !== 'object' || !useApp.getState().selected.length) return; e.preventDefault(); A.copySelection(e.type === 'cut'); };
+    const onPaste = (e: ClipboardEvent) => { if (isField(e.target) || useApp.getState().mode !== 'object') return; e.preventDefault(); A.paste(); };
+    document.addEventListener('copy', onCopy);
+    document.addEventListener('cut', onCopy);
+    document.addEventListener('paste', onPaste);
     window.addEventListener('dragover', onDragOver);
     window.addEventListener('drop', onDrop);
     desktop?.onMenu((cmd) => {
@@ -57,6 +64,9 @@ export function App() {
       window.removeEventListener('keydown', handleKey);
       window.removeEventListener('dragover', onDragOver);
       window.removeEventListener('drop', onDrop);
+      document.removeEventListener('copy', onCopy);
+      document.removeEventListener('cut', onCopy);
+      document.removeEventListener('paste', onPaste);
       window.removeEventListener('beforeunload', beforeUnload);
       engine.dispose();
       A.setEngine(null);

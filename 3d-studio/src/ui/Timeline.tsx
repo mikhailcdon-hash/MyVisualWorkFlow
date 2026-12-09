@@ -27,6 +27,18 @@ commitHooks.push((label) => {
   if (d) s.replaceTop(d);
 });
 
+// after undo/redo, re-pose animated objects at the current frame
+let lastH = -1, lastLen = 0;
+useApp.subscribe((s) => {
+  if (s.hIndex === lastH && s.history.length === lastLen) return;
+  const undoRedo = s.hIndex < lastH || (s.hIndex > lastH && s.history.length === lastLen);
+  lastH = s.hIndex; lastLen = s.history.length;
+  if (!undoRedo) return;
+  if (s.frame === 0 && !Object.values(s.doc.objects).some(isAnimated)) return;
+  const posed = poseAt(s.doc, s.frame);
+  if (posed !== s.doc) queueMicrotask(() => setDocSilently(poseAt(useApp.getState().doc, useApp.getState().frame)));
+});
+
 export function Timeline() {
   const open = useApp((s) => s.timelineOpen);
   const frame = useApp((s) => s.frame);

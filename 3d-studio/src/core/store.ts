@@ -69,7 +69,7 @@ export interface AppState {
   measure: Measurement | null;
   filePath: string | null;
   dirty: boolean;
-  dialog: null | 'export' | 'shortcuts' | 'printCheck' | 'about' | 'settings' | 'video';
+  dialog: null | 'export' | 'shortcuts' | 'printCheck' | 'about' | 'settings' | 'video' | 'savePart';
   autoKey: boolean;
   timelineOpen: boolean;
   /** section view: cut the models with a plane to look inside */

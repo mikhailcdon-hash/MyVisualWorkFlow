@@ -171,7 +171,7 @@ export class Engine {
     this.canvas.addEventListener('wheel', this.onWheel, { passive: false });
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
     this.canvas.addEventListener('dblclick', this.onDblClick);
-    container.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('application/x-facet-shape')) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
+    container.addEventListener('dragover', (e) => { if ((e.dataTransfer?.types.includes('application/x-facet-shape') || e.dataTransfer?.types.includes('application/x-facet-part'))) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
     container.addEventListener('drop', this.onDrop);
     new ResizeObserver(() => this.resize()).observe(container);
 
@@ -1289,6 +1289,13 @@ export class Engine {
 
   // drag & drop of library shapes
   private onDrop = (e: DragEvent) => {
+    const partId = e.dataTransfer?.getData('application/x-facet-part');
+    if (partId) {
+      e.preventDefault();
+      const at = this.dropPoint(e);
+      import('../ui/actions').then((A) => A.insertSavedPart(partId, [at.x, at.y, at.z]));
+      return;
+    }
     const kind = e.dataTransfer?.getData('application/x-facet-shape') as PrimitiveKind | 'text';
     if (!kind) return;
     e.preventDefault();
@@ -1591,6 +1598,50 @@ export class Engine {
     if (useApp.getState().shading === 'render' && useApp.getState().layout === 'single') this.renderQuality();
     else this.render(true);
     return this.canvas.toDataURL('image/png');
+  }
+
+  /** Small isometric picture of some meshes (world space), for the parts library. */
+  thumbnail(items: { mesh: MeshData; color: string }[], size = 96): string {
+    const scene = new THREE.Scene();
+    scene.add(new THREE.HemisphereLight('#ffffff', '#40444c', 2.2));
+    const sun = new THREE.DirectionalLight('#ffffff', 1.6); sun.position.set(-1, -2, 3); scene.add(sun);
+    const box = new THREE.Box3();
+    const geos: THREE.BufferGeometry[] = [];
+    for (const it of items) {
+      const g = this.buildGeometry(it.mesh, true, 35);
+      geos.push(g);
+      g.computeBoundingBox(); box.union(g.boundingBox!);
+      scene.add(new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: it.color, roughness: 0.6 })));
+    }
+    if (box.isEmpty()) return '';
+    const c = box.getCenter(new THREE.Vector3());
+    const r = box.getSize(new THREE.Vector3()).length() / 2 || 10;
+    const cam = new THREE.OrthographicCamera(-r, r, r, -r, 0.1, r * 20);
+    cam.up.set(0, 0, 1);
+    cam.position.copy(c).add(new THREE.Vector3(1, -1.3, 0.9).normalize().multiplyScalar(r * 5));
+    cam.lookAt(c);
+    const rt = new THREE.WebGLRenderTarget(size, size, { samples: 4, colorSpace: THREE.SRGBColorSpace });
+    const prev = this.renderer.getRenderTarget();
+    const prevClear = this.renderer.getClearColor(new THREE.Color()), prevAlpha = this.renderer.getClearAlpha();
+    const prevClip = this.renderer.localClippingEnabled;
+    this.renderer.localClippingEnabled = false;
+    this.renderer.setRenderTarget(rt);
+    this.renderer.setClearColor('#262b33', 1);
+    this.renderer.clear();
+    this.renderer.render(scene, cam);
+    const px = new Uint8Array(size * size * 4);
+    this.renderer.readRenderTargetPixels(rt, 0, 0, size, size, px);
+    this.renderer.setRenderTarget(prev);
+    this.renderer.setClearColor(prevClear, prevAlpha);
+    this.renderer.localClippingEnabled = prevClip;
+    rt.dispose(); geos.forEach((g) => g.dispose());
+    const cv = document.createElement('canvas'); cv.width = cv.height = size;
+    const ctx = cv.getContext('2d')!;
+    const img = ctx.createImageData(size, size);
+    for (let y = 0; y < size; y++) img.data.set(px.subarray((size - 1 - y) * size * 4, (size - y) * size * 4), y * size * 4);
+    ctx.putImageData(img, 0, 0);
+    this.invalidate();
+    return cv.toDataURL('image/png');
   }
 
   /** Orbit the main camera (used by the on-screen navigation widget). */

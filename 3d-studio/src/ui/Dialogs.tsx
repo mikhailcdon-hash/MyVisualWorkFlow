@@ -2,7 +2,7 @@
 import React, { useMemo, useState } from 'react';
 import { useApp, DocDraft } from '../core/store';
 import * as Ops from '../core/ops';
-import { exportModels, printCheck } from './actions';
+import { exportModels, printCheck, saveAsPart } from './actions';
 import { ExportFormat } from '../io/formats';
 import { SHORTCUTS, prettyKeys } from './shortcuts';
 import { Icon } from './icons';
@@ -36,6 +36,7 @@ export function Dialogs() {
   if (dialog === 'shortcuts') return <ShortcutsDialog />;
   if (dialog === 'about') return <AboutDialog />;
   if (dialog === 'video') return <VideoDialog />;
+  if (dialog === 'savePart') return <SavePartDialog />;
   return null;
 }
 
@@ -196,6 +197,24 @@ function VideoDialog() {
         <span className="spacer" />
         <button onClick={() => useApp.getState().set({ dialog: null })} disabled={busy}>Cancel</button>
         <button className="primary" onClick={go} disabled={busy}>{busy ? 'Recording…' : 'Record'}</button>
+      </div>
+    </Modal>
+  );
+}
+
+function SavePartDialog() {
+  const first = useApp((s) => (s.active ? s.doc.objects[s.active]?.name : '') || 'My part');
+  const count = useApp((s) => s.selected.length);
+  const [name, setName] = useState(first);
+  const ok = () => { const n = name.trim(); if (!n) return; useApp.getState().set({ dialog: null }); saveAsPart(n); };
+  return (
+    <Modal title="Save to My parts">
+      <div className="hint">Saves the {count} selected object{count === 1 ? '' : 's'} (with materials, holes and modifiers) so you can add {count === 1 ? 'it' : 'them'} to any project from the Shapes panel.</div>
+      <label className="check-line">Name <input autoFocus className="text" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') ok(); }} style={{ flex: 1 }} /></label>
+      <div className="modal-foot">
+        <span className="spacer" />
+        <button onClick={() => useApp.getState().set({ dialog: null })}>Cancel</button>
+        <button className="primary" onClick={ok} disabled={!name.trim()}>Save part</button>
       </div>
     </Modal>
   );

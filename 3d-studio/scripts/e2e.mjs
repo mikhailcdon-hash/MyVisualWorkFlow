@@ -273,6 +273,21 @@ try {
   await shot('09b-section');
   await page.click('.sectionbar button:has-text("Done")');
 
+  // copy / paste and My parts
+  const nBefore = await S(() => { const s = window.__facet.store.getState(); const id = Object.keys(s.doc.objects).find((k) => s.doc.objects[k].text); s.select([id]); document.activeElement?.blur(); return Object.keys(s.doc.objects).length; });
+  await page.keyboard.press('Control+KeyC');
+  await page.keyboard.press('Control+KeyV');
+  check(await S(() => Object.keys(window.__facet.store.getState().doc.objects).length) === nBefore + 1, 'copy + paste adds a copy');
+  check(await S(() => window.__facet.store.getState().history.at(-1).label) === 'Paste', 'paste is one undo step');
+  await page.click('.save-part');
+  await page.fill('.modal input.text', 'Name tag');
+  await page.click('.modal button.primary');
+  await page.waitForSelector('.shape.part');
+  check(await page.locator('.shape.part img').count() === 1, 'saved part shows in My parts with a thumbnail');
+  await page.click('.shape.part');
+  check(await S(() => window.__facet.store.getState().history.at(-1).label) === 'Insert Name tag', 'clicking a saved part inserts it');
+  await shot('07d-my-parts');
+
   // export / print check dialogs
   await S(() => window.__facet.store.getState().set({ dialog: 'printCheck' }));
   await shot('10-printcheck');

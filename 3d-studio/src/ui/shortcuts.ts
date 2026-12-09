@@ -65,6 +65,7 @@ export const SHORTCUTS: Shortcut[] = [
   { group: 'Mesh editing', keys: 'P', label: 'Separate selection', when: 'edit' },
   { group: 'Mesh editing', keys: 'Shift+N', label: 'Recalculate normals', when: 'edit' },
   { group: 'Mesh editing', keys: 'Alt+click edge', label: 'Select edge loop', when: 'edit' },
+  { group: 'Objects', keys: 'Mod+C / Mod+X / Mod+V', label: 'Copy / cut / paste (works between projects)', when: 'object' },
   { group: 'View', keys: 'Alt+X', label: 'Section view (cut models open)' },
   { group: 'Animation', keys: 'Space', label: 'Play / pause' },
   { group: 'Animation', keys: 'K', label: 'Insert keyframe for selection' },
@@ -96,6 +97,9 @@ export function handleKey(e: KeyboardEvent) {
       case 'n': A.newProject(); return handled();
       case 'e': s.set({ dialog: 'export' }); return handled();
       case 'd': A.duplicate(); return handled();
+      case 'c': if (!edit) { A.copySelection(); return handled(); } return;
+      case 'x': if (!edit) { A.copySelection(true); return handled(); } return;
+      case 'v': if (!edit) { A.paste(); return handled(); } return;
       case 'a': A.selectAll(); return handled();
       case 'g': if (!edit) runOp(Ops.combineObjects, { op: 'auto' }); return handled();
       case 'k': if (!edit) runOp(e.shiftKey ? Ops.ungroup : Ops.groupObjects); return handled();

@@ -270,3 +270,16 @@ textarea.text.area { resize: vertical; font: inherit; min-height: 44px; margin-b
 .tl-key { position: absolute; bottom: 5px; width: 10px; height: 10px; margin-left: -5px; background: #ffcf4a; transform: rotate(45deg); border: 1px solid #000; cursor: grab; z-index: 1; }
 .tl-key.cur { background: #fff3c4; }
 .tl-head { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; z-index: 2; }
+
+/* ---------- my parts ---------- */
+.shape.part { position: relative; cursor: pointer; }
+.shape.part img { border-radius: 5px; }
+.shape.part span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.shape.part .del { position: absolute; top: 2px; right: 2px; width: 18px; height: 18px; padding: 0; font-size: 10px; border-radius: 4px; display: none; background: var(--bg4); border: none; color: var(--text2); }
+.shape.part:hover .del { display: block; }
+.shape.part .del:hover { color: #fff; background: #b4414f; }
+.save-part { margin: 4px 10px 10px; width: calc(100% - 20px); padding: 6px; border: 1px dashed var(--line2); border-radius: 6px; background: transparent; color: var(--text2); }
+.save-part:hover:not(:disabled) { border-color: var(--accent); color: var(--text); }
+.save-part:disabled { opacity: .45; }
+.linkish { background: none; border: none; color: var(--accent); padding: 0 0 0 8px; font-size: 11px; cursor: pointer; }
+.linkish:hover { text-decoration: underline; }
