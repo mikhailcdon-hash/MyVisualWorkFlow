@@ -175,7 +175,9 @@ function buildMenu() {
         { label: 'Audio Page', accelerator: 'Shift+6', click: send('page:audio') },
         { label: 'Deliver Page', accelerator: 'Shift+8', click: send('page:deliver') },
         { type: 'separator' },
-        { role: 'reload' }, { role: 'toggleDevTools' }, { role: 'togglefullscreen' },
+        { role: 'reload' }, { role: 'toggleDevTools' },
+        // F11 is the Replace edit key (Shift+F11 Fit to Fill), so full screen gets another accelerator
+        { role: 'togglefullscreen', accelerator: isMac ? 'Ctrl+Command+F' : 'Ctrl+Shift+F' },
       ],
     },
     { role: 'windowMenu' },

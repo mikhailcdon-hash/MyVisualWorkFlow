@@ -636,3 +636,155 @@ describe('media pool across undo / redo', () => {
     expect(carryMediaState(p1.media, p0.media, p1.removedMedia).map((m) => m.id)).toEqual(['m1']);
   });
 });
+
+import { fitToFill, matchFrameClip, matchFrameRange, nudgeClips, replaceEdit, trimToPlayhead } from '../src/model';
+import type { Track as TTrack } from '../src/types';
+import { groupShortcuts } from '../src/shortcutGroups';
+describe('keyboard edits', () => {
+  const FPS = 25, F = 1 / FPS;
+  const lk = (trackId: string, start: number, duration: number, linkId?: string, extra = {}) =>
+    baseClip({ trackId, kind: 'media', name: trackId, mediaId: 'm', start, duration, linkId, ...extra });
+  const tr = (id: string, kind: 'video' | 'audio', extra: Partial<TTrack> = {}): TTrack =>
+    ({ id, kind, name: id, muted: false, locked: false, solo: false, volume: 1, pan: 0, ...extra });
+  const tracks = [tr('V2', 'video'), tr('V1', 'video'), tr('A1', 'audio'), tr('A2', 'audio')];
+  const byId = (clips: TClip[], id: string) => clips.find((c) => c.id === id)!;
+
+  it('nudge moves clips and linked partners by frames, overwrites what they land on and clamps at 0', () => {
+    const v = lk('V1', 1, 2, 'L', { keyframes: { opacity: [{ t: 0.5, v: 0, ease: 'linear' }] } }), a = lk('A1', 1, 2, 'L');
+    const next = lk('V1', 3, 2);
+    const out = nudgeClips([v, a, next], [v.id, a.id], 5, FPS);
+    expect(byId(out, v.id).start).toBeCloseTo(1 + 5 * F);
+    expect(byId(out, a.id).start).toBeCloseTo(1 + 5 * F);
+    expect(byId(out, v.id).keyframes).toEqual(v.keyframes); // clip-relative: unchanged
+    // the next clip lost its first 5 frames (overwritten), not overlapped
+    const n = byId(out, next.id);
+    expect(n.start).toBeCloseTo(3 + 5 * F);
+    expect(n.in).toBeCloseTo(5 * F);
+    expect(nudgeClips(out, [v.id], -1000, FPS).find((c) => c.id === v.id)!.start).toBe(0);
+    const zero = lk('V1', 0, 1);
+    expect(nudgeClips([zero], [zero.id], -1, FPS)).toEqual([zero]);
+    // locked tracks never move
+    const locked = nudgeClips([v, a], [v.id, a.id], 1, FPS, new Set(['A1']));
+    expect(byId(locked, a.id).start).toBe(1);
+    expect(byId(locked, v.id).start).toBeCloseTo(1 + F);
+  });
+
+  it('trim start / end to playhead trims linked partners and keeps keyframes in place', () => {
+    const v = lk('V1', 2, 4, 'L', { in: 1, keyframes: { opacity: [{ t: 0, v: 0, ease: 'linear' }, { t: 2, v: 1, ease: 'linear' }] } });
+    const a = lk('A1', 2, 4, 'L', { in: 1 });
+    const r = trimToPlayhead([v, a], [v.id, a.id], 3, 'start', false, FPS)!;
+    const nv = byId(r.clips, v.id), na = byId(r.clips, a.id);
+    expect(nv.start).toBe(3); expect(nv.duration).toBe(3); expect(nv.in).toBe(2);
+    expect(na.start).toBe(3); expect(na.in).toBe(2);
+    // the keyframe at timeline 4 (t=2 before) is still at timeline 4 (t=1 now), value at the new start continuous
+    expect(nv.keyframes!.opacity!.find((k) => Math.abs(k.t - 1) < 1e-9)!.v).toBe(1);
+    expect(nv.keyframes!.opacity![0]).toMatchObject({ t: 0, v: 0.5 });
+    const e = trimToPlayhead([v, a], [v.id, a.id], 5, 'end', false, FPS)!;
+    expect(byId(e.clips, v.id).duration).toBe(3);
+    expect(byId(e.clips, a.id).duration).toBe(3);
+    // playhead not inside (or within a frame of an edge): nothing to do
+    expect(trimToPlayhead([v], [v.id], 7, 'start', false, FPS)).toBeNull();
+    expect(trimToPlayhead([v], [v.id], 2 + F / 2, 'end', false, FPS)).toBeNull();
+    expect(trimToPlayhead([v], [], 3, 'start', false, FPS)).toBeNull();
+    expect(trimToPlayhead([v], [v.id], 3, 'start', false, FPS, new Set(['V1']))).toBeNull();
+  });
+
+  it('ripple trim to playhead closes the gap on the track and on linked partners', () => {
+    const v = lk('V1', 2, 4, 'L'), a = lk('A1', 2, 4, 'L');
+    const v2 = lk('V1', 6, 2, 'M'), a2 = lk('A1', 6, 2, 'M');
+    const other = lk('V2', 7, 1); // another track, not linked: stays
+    const r = trimToPlayhead([v, a, v2, a2, other], [v.id, a.id], 3, 'start', true, FPS)!;
+    expect(byId(r.clips, v.id)).toMatchObject({ start: 2, duration: 3, in: 1 });
+    expect(byId(r.clips, a.id)).toMatchObject({ start: 2, duration: 3, in: 1 });
+    expect(byId(r.clips, v2.id).start).toBe(5);
+    expect(byId(r.clips, a2.id).start).toBe(5);
+    expect(byId(r.clips, other.id).start).toBe(7);
+    const e = trimToPlayhead([v, a, v2, a2, other], [v.id, a.id], 4.5, 'end', true, FPS)!;
+    expect(byId(e.clips, v.id)).toMatchObject({ start: 2, duration: 2.5 });
+    expect(byId(e.clips, v2.id).start).toBe(4.5);
+    expect(byId(e.clips, a2.id).start).toBe(4.5);
+    // only the video selected (unlinked edit): its later linked clip drags its audio partner along
+    const solo = trimToPlayhead([v, a, v2, a2], [v.id], 4, 'end', true, FPS)!;
+    expect(byId(solo.clips, a.id).duration).toBe(4);
+    expect(byId(solo.clips, v2.id).start).toBe(4);
+    expect(byId(solo.clips, a2.id).start).toBe(4);
+  });
+
+  it('match frame picks the selected clip, else the topmost visible one, and maps the source frame', () => {
+    const low = lk('V1', 0, 10, undefined, { in: 3 }), top = lk('V2', 2, 4, undefined, { in: 10, speed: 2 }), aud = lk('A1', 0, 10);
+    expect(matchFrameClip(tracks, [low, top, aud], [], 3)!.id).toBe(top.id);
+    expect(matchFrameClip(tracks, [low, top, aud], [low.id], 3)!.id).toBe(low.id);
+    expect(matchFrameClip(tracks, [low, top, aud], [], 8)!.id).toBe(low.id);
+    expect(matchFrameClip(tracks, [{ ...top, enabled: false }, low], [], 3)!.id).toBe(low.id);
+    expect(matchFrameClip(tracks, [aud], [], 3)!.id).toBe(aud.id);
+    expect(matchFrameClip(tracks, [low], [], 11)).toBeNull();
+    expect(matchFrameRange(top, 3, 100)).toEqual({ time: 12, in: 10, out: 18 });
+    expect(matchFrameRange(top, 3, 15).out).toBe(15);
+  });
+
+  it('replace aligns the source playhead with the timeline playhead and keeps position, length and grade', () => {
+    const v = lk('V1', 10, 4, 'L', { mediaId: 'old', in: 50, speed: 2, transform: { ...baseClip({ trackId: 'x', kind: 'media', name: '', start: 0, duration: 1 }).transform, scale: 1.5 } });
+    const a = lk('A1', 9, 5, 'L', { mediaId: 'old' });
+    const src = { id: 'new', name: 'New', kind: 'video' as const, duration: 20, hasAudio: true };
+    const r = replaceEdit(tracks, [v, a], v.id, src, 5, 12);
+    if ('error' in r) throw new Error(r.error);
+    const nv = byId(r.clips, v.id), na = byId(r.clips, a.id);
+    // source frame 5 at timeline 12: the clip (starting at 10) starts at source 3
+    expect(nv).toMatchObject({ start: 10, duration: 4, in: 3, speed: 1, mediaId: 'new', name: 'New', linkId: 'L' });
+    expect(nv.transform.scale).toBe(1.5);
+    expect(na).toMatchObject({ start: 9, duration: 5, in: 2, mediaId: 'new', linkId: 'L' });
+    // not enough media before / after
+    expect(replaceEdit(tracks, [v, a], v.id, src, 1, 12)).toEqual({ error: expect.stringMatching(/before/) });
+    expect(replaceEdit(tracks, [v, a], v.id, src, 19, 12)).toEqual({ error: expect.stringMatching(/after/) });
+    // playhead outside the clip: the source playhead lands on the clip start
+    const r2 = replaceEdit(tracks, [v, a], v.id, src, 5, 0);
+    expect('error' in r2 ? null : byId(r2.clips, v.id).in).toBe(5);
+    // locked target / wrong track kind
+    expect('error' in replaceEdit([tr('V1', 'video', { locked: true }), ...tracks.slice(2)], [v, a], v.id, src, 5, 12)).toBe(true);
+    expect('error' in replaceEdit(tracks, [v, a], a.id, src, 5, 12)).toBe(true);
+  });
+
+  it('replace adds a linked audio clip when the target has none, and unlinks when the source has no audio', () => {
+    const v = lk('V1', 10, 4, undefined, { mediaId: 'old' });
+    const under = lk('A1', 8, 10, undefined, { mediaId: 'music' });
+    const src = { id: 'new', name: 'New', kind: 'video' as const, duration: 20, hasAudio: true };
+    const r = replaceEdit(tracks, [v, under], v.id, src, 5, 12);
+    if ('error' in r) throw new Error(r.error);
+    expect(r.ids.length).toBe(2);
+    const added = byId(r.clips, r.ids[1]);
+    const nv = byId(r.clips, v.id);
+    expect(added).toMatchObject({ trackId: 'A1', start: 10, duration: 4, in: 3, mediaId: 'new' });
+    expect(nv.linkId).toBeTruthy();
+    expect(added.linkId).toBe(nv.linkId);
+    // what was on A1 there got overwritten (split around the new audio)
+    expect(r.clips.filter((c) => c.mediaId === 'music').map((c) => [c.start, clipEnd(c)])).toEqual([[8, 10], [14, 18]]);
+    const lv = lk('V1', 10, 4, 'L'), la = lk('A1', 10, 4, 'L');
+    const r2 = replaceEdit(tracks, [lv, la], lv.id, { ...src, hasAudio: false }, 5, 12);
+    if ('error' in r2) throw new Error(r2.error);
+    expect(byId(r2.clips, lv.id).linkId).toBeUndefined();
+    expect(byId(r2.clips, la.id)).toEqual(la);
+    // stills have no media limit
+    const r3 = replaceEdit(tracks, [lv], lv.id, { ...src, kind: 'image', duration: 0, hasAudio: false }, 0, 12);
+    expect('error' in r3 ? r3.error : byId(r3.clips, lv.id).in).toBe(0);
+  });
+
+  it('fit to fill: speed = source duration / timeline duration', () => {
+    expect(fitToFill(2, 6, 10, 12, FPS)).toEqual({ speed: 2, duration: 2 });
+    const f = fitToFill(0, 1, 0, 4, FPS)!;
+    expect(f.speed).toBeCloseTo(0.25);
+    expect(f.duration * f.speed).toBeCloseTo(1);
+    expect(fitToFill(0, 1, 5, 5, FPS)).toBeNull();
+    expect(fitToFill(3, 3, 0, 1, FPS)).toBeNull();
+  });
+
+  it('the new keys show up in sensible shortcut groups', () => {
+    const g = groupShortcuts([
+      [', / .', 'Nudge selected clips one frame left / right (Shift: five frames)'],
+      ['[ / ]', 'Trim start / end of selected clips to the playhead (Alt: ripple trim)'],
+      ['F11', 'Replace edit: replace the selected / playhead clip with the Source clip (source and timeline playheads line up)'],
+      ['Shift+F11', 'Fit to fill: Source In–Out fills the timeline In–Out (changes speed)'],
+      ['F', 'Match frame: open the clip under the playhead in the Source viewer on the same frame'],
+    ]);
+    expect(g.map((x) => [x.title, x.items.length])).toEqual([['Editing', 2], ['Source Viewer', 3]]);
+  });
+});

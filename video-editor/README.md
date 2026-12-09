@@ -157,11 +157,12 @@ scripts/e2e.mjs  automated end-to-end test that drives the real app
 - [x] Animate color grades with keyframes (exposure, contrast, saturation, hue, temperature, tint, lift/gamma/gain master)
 - [x] Track-level audio effects on the mixer: 3-band EQ, compressor, high-pass filter (preview and export)
 - [x] Generate optimized media on demand (right-click in the Media Pool) and a Proxy on/off switch in the viewer
+- [x] Keyboard power tools: nudge (, .), trim start/end to playhead ([ ], Alt = ripple), match frame (F), replace edit (F11), fit to fill (Shift+F11)
 - [x] Reliability pass: export can't hang if FFmpeg fails, cancel always works, atomic project saves, safer undo with media, linked clips stay correctly paired after overwrite/insert, ripple keeps audio in sync, locked tracks are respected
 
 **Next**
 - [ ] A curve/graph editor for keyframes
-- [ ] Replace / fit-to-fill edits, ripple overwrite
+- [ ] Ripple overwrite, speed ramps
 - [ ] Parallel/layer color nodes, window tracking
 - [ ] Audio buses and more track effects (gate, de-esser, reverb)
 - [ ] Speed ramps and optical-flow retiming

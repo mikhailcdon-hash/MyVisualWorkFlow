@@ -1,7 +1,7 @@
 // Factories and pure helpers for the project model. No React, no DOM, so these
 // are easy to unit test.
 import { nanoid } from 'nanoid';
-import type { Clip, ColorGrade, GradeKeyProp, Keyframe, KeyProp, MediaItem, Project, TitleData, Track, TrackKind, Transform } from './types';
+import type { Clip, ColorGrade, GradeKeyProp, Keyframe, KeyProp, MediaItem, MediaKind, Project, TitleData, Track, TrackKind, Transform } from './types';
 
 export const uid = () => nanoid(10);
 
@@ -922,4 +922,147 @@ function sameMediaItem(a: MediaItem, b: MediaItem): boolean {
   const ka = Object.keys(a) as (keyof MediaItem)[];
   if (ka.length !== Object.keys(b).length) return false;
   return ka.every((k) => a[k] === b[k]);
+}
+
+// ---------- keyboard edits: nudge, trim to playhead, match frame, replace, fit to fill ----------
+
+const tidy = (t: number) => Math.round(t * 1e9) / 1e9;
+
+/**
+ * Nudge: move the clips `ids` (callers include linked partners) by `frames`
+ * frames. Clips on `locked` tracks stay put. The move is clamped so no clip goes
+ * before 0, and whatever the moved clips land on is overwritten (like a
+ * drag-move). Keyframes are clip-relative, so they travel with the clip.
+ */
+export function nudgeClips(clips: Clip[], ids: string[], frames: number, fps: number, locked: Set<string> = new Set()): Clip[] {
+  const group = new Set(ids);
+  const moving = clips.filter((c) => group.has(c.id) && !locked.has(c.trackId));
+  if (!moving.length || !frames) return clips;
+  const dt = Math.max(frames / fps, -Math.min(...moving.map((c) => c.start)));
+  if (Math.abs(dt) < 1e-9) return clips;
+  const ids2 = new Set(moving.map((c) => c.id));
+  let out = clips.map((c) => (ids2.has(c.id) ? { ...c, start: Math.max(0, tidy(c.start + dt)) } : c));
+  const relink = new Map<string, string>();
+  for (const c of out.filter((q) => ids2.has(q.id))) out = clearRange(out, c.trackId, c.start, clipEnd(c), ids2, relink);
+  return out;
+}
+
+/**
+ * Trim Start / End to playhead: every clip of `ids` (callers include linked
+ * partners) that has the playhead `t` inside it, at least one frame from each
+ * edge, loses its head (start → t) or tail (end → t). Clips on locked tracks are
+ * left alone. With `ripple` the clip keeps its start (start trim) and later clips
+ * on its track move left to close the gap; linked partners of moved clips follow
+ * (see rippleRemove). Returns null when no clip contains the playhead.
+ */
+export function trimToPlayhead(clips: Clip[], ids: string[], t: number, edge: 'start' | 'end', ripple: boolean, fps: number, locked: Set<string> = new Set()): { clips: Clip[]; trimmed: string[] } | null {
+  const minDur = 1 / fps - 1e-6;
+  const group = new Set(ids);
+  const targets = new Set(clips.filter((c) => group.has(c.id) && !locked.has(c.trackId) && t - c.start >= minDur && clipEnd(c) - t >= minDur).map((c) => c.id));
+  if (!targets.size) return null;
+  const cuts: RippleCut[] = [];
+  let out = clips.map((c) => {
+    if (!targets.has(c.id)) return c;
+    if (edge === 'start') {
+      const d = t - c.start;
+      if (ripple) cuts.push({ trackId: c.trackId, from: t, amount: d });
+      return moveHead(c, d);
+    }
+    const d = clipEnd(c) - t;
+    if (ripple) cuts.push({ trackId: c.trackId, from: clipEnd(c), amount: d });
+    return moveTail(c, -d);
+  });
+  if (ripple) out = rippleRemove(out, cuts, locked);
+  return { clips: out, trimmed: [...targets] };
+}
+
+/**
+ * Match frame: the timeline clip whose source to show. A selected media clip
+ * under the playhead wins; otherwise the topmost enabled clip on a visible track
+ * (video tracks top-first, then audio), else any media clip under the playhead.
+ */
+export function matchFrameClip(tracks: Track[], clips: Clip[], selection: string[], t: number): Clip | null {
+  const order = new Map(tracks.map((tr, i) => [tr.id, i]));
+  const under = clips
+    .filter((c) => c.kind === 'media' && !!c.mediaId && order.has(c.trackId) && c.start <= t + 1e-6 && clipEnd(c) > t + 1e-6)
+    .sort((a, b) => order.get(a.trackId)! - order.get(b.trackId)!);
+  const sel = new Set(selection);
+  const visible = (c: Clip) => c.enabled && !tracks[order.get(c.trackId)!].muted;
+  return under.find((c) => sel.has(c.id)) ?? under.find(visible) ?? under[0] ?? null;
+}
+
+/** The source frame shown by `c` at timeline time `t`, and the source range the clip uses (for match frame). */
+export function matchFrameRange(c: Clip, t: number, mediaDuration = Infinity): { time: number; in: number; out: number } {
+  const out = Math.min(mediaDuration, c.in + c.duration * c.speed);
+  return { time: Math.max(c.in, Math.min(out, sourceTime(c, t))), in: c.in, out };
+}
+
+/** What a replace edit puts into the timeline. */
+export interface ReplaceSource { id: string; name: string; kind: MediaKind; duration: number; hasAudio: boolean }
+
+/**
+ * Replace edit: swap the media of timeline clip `targetId` for `src`, keeping
+ * the clip's position, duration and attributes (grade, transform, keyframes,
+ * fades). The source frame `srcT` (source playhead) lands on timeline time `t`
+ * (timeline playhead) when that is inside the clip, else on the clip's start.
+ * Video with audio also replaces the clip's linked audio partners with the same
+ * alignment, or adds a linked audio clip on the first unlocked audio track when
+ * it has none. Fails when the source doesn't cover the clip on either side.
+ */
+export function replaceEdit(tracks: Track[], clips: Clip[], targetId: string, src: ReplaceSource, srcT: number, t: number): { clips: Clip[]; ids: string[] } | { error: string } {
+  const locked = new Set(tracks.filter((x) => x.locked).map((x) => x.id));
+  const kindOf = new Map(tracks.map((x) => [x.id, x.kind]));
+  const target = clips.find((c) => c.id === targetId);
+  if (!target || locked.has(target.trackId)) return { error: 'No unlocked timeline clip to replace' };
+  const visual = src.kind !== 'audio';
+  if ((kindOf.get(target.trackId) === 'video') !== visual) return { error: visual ? 'Pick a video clip to replace with this source' : 'Pick an audio clip to replace with this audio source' };
+  const anchor = t > target.start + 1e-6 && t < clipEnd(target) - 1e-6 ? t : target.start;
+  const limit = src.kind === 'image' ? Infinity : src.duration;
+  let error = '';
+  const inFor = (c: Clip) => {
+    if (src.kind === 'image') return 0;
+    const inP = tidy(srcT + (c.start - anchor));
+    if (inP < -1e-4) error ||= 'Replace: not enough source media before the source playhead';
+    else if (inP + c.duration > limit + 1e-4) error ||= 'Replace: not enough source media after the source playhead';
+    return Math.max(0, inP);
+  };
+  const swap = (c: Clip, linkId: string | undefined): Clip => ({
+    ...c, kind: 'media', mediaId: src.id, name: src.name, in: inFor(c), speed: 1, title: undefined, solidColor: undefined, linkId,
+  });
+  const partners = target.linkId ? clips.filter((c) => c.id !== target.id && c.linkId === target.linkId && kindOf.get(c.trackId) === 'audio') : [];
+  const withAudio = visual && src.hasAudio;
+  const replaced = new Map<string, Clip>();
+  let added: Clip | null = null;
+  if (withAudio && partners.length) {
+    const free = partners.filter((c) => !locked.has(c.trackId));
+    replaced.set(target.id, swap(target, free.length ? target.linkId : undefined));
+    for (const c of free) replaced.set(c.id, swap(c, target.linkId));
+  } else if (withAudio && tracks.some((x) => x.kind === 'audio' && !locked.has(x.id))) {
+    const linkId = target.linkId ?? uid();
+    const aTrack = tracks.find((x) => x.kind === 'audio' && !locked.has(x.id))!;
+    replaced.set(target.id, swap(target, linkId));
+    added = swap(baseClip({ trackId: aTrack.id, kind: 'media', name: src.name, start: target.start, duration: target.duration }), linkId);
+  } else {
+    // only this clip changes media: it no longer belongs with its old linked partners
+    replaced.set(target.id, swap(target, undefined));
+  }
+  if (error) return { error };
+  let out = clips.map((c) => replaced.get(c.id) ?? c);
+  if (added) {
+    out = clearRange(out, added.trackId, added.start, clipEnd(added), new Set(), new Map());
+    out = [...out, added];
+  }
+  return { clips: out, ids: [...replaced.keys(), ...(added ? [added.id] : [])] };
+}
+
+/**
+ * Fit to fill: the speed that plays the source range [srcIn, srcOut) in exactly
+ * the timeline range [tIn, tOut) (snapped to whole frames). Null when either
+ * range is shorter than a frame.
+ */
+export function fitToFill(srcIn: number, srcOut: number, tIn: number, tOut: number, fps: number): { speed: number; duration: number } | null {
+  const duration = snapFrame(tOut - tIn, fps);
+  const srcDur = srcOut - srcIn;
+  if (duration < 1 / fps - 1e-6 || srcDur < 1 / fps - 1e-6) return null;
+  return { speed: srcDur / duration, duration };
 }

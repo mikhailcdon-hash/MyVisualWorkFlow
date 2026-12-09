@@ -2,7 +2,7 @@
 import { useStore } from './store';
 import { jumpEdit, stepFrames } from './components/Viewer';
 import { projectDuration } from './model';
-import { sourceCtl, sourceEdit } from './components/SourceViewer';
+import { matchFrame, sourceCtl, sourceEdit } from './components/SourceViewer';
 
 export const SHORTCUTS: [string, string][] = [
   ['Space', 'Play / pause'],
@@ -18,6 +18,8 @@ export const SHORTCUTS: [string, string][] = [
   ['⌘D', 'Duplicate selected'],
   ['⌘T', 'Add cross dissolve to selected'],
   ['⌘L', 'Link / unlink clips'],
+  [', / .', 'Nudge selected clips one frame left / right (Shift: five frames)'],
+  ['[ / ]', 'Trim start / end of selected clips to the playhead (Alt: ripple trim)'],
   ['D', 'Enable / disable selected clips'],
   ['N', 'Toggle snapping'],
   ['M', 'Add marker'],
@@ -29,6 +31,9 @@ export const SHORTCUTS: [string, string][] = [
   ['⌘S / ⌘O / ⌘I / ⌘E', 'Save / open / import / export'],
   ['F9 / F10', 'Insert / overwrite the Source clip at the playhead'],
   ['F12 / Shift+F12', 'Place Source clip on top / append to end'],
+  ['F11', 'Replace edit: replace the selected / playhead clip with the Source clip (source and timeline playheads line up)'],
+  ['Shift+F11', 'Fit to fill: Source In–Out fills the timeline In–Out (changes speed)'],
+  ['F', 'Match frame: open the clip under the playhead in the Source viewer on the same frame'],
   ['Q', 'Toggle Source / Timeline viewer'],
   ['Alt+drag clip', 'Duplicate while dragging'],
   ['Alt+drag edit point', 'Roll edit: move the cut between two touching clips (linked audio follows)'],
@@ -64,6 +69,7 @@ export function installShortcuts(hasNativeMenu: boolean) {
     if (k === 'F9') { sourceEdit('insert'); return done(); }
     if (k === 'F10') { sourceEdit('overwrite'); return done(); }
     if (k === 'F12') { sourceEdit(e.shiftKey ? 'append' : 'top'); return done(); }
+    if (k === 'F11') { sourceEdit(e.shiftKey ? 'fit' : 'replace'); return done(); }
     // When the Source viewer is showing, transport keys drive it instead of the timeline
     if (s.viewerMode === 'source' && s.page === 'edit' && sourceCtl.el && !mod) {
       const el = sourceCtl.el, f = 1 / sourceCtl.fps;
@@ -89,6 +95,17 @@ export function installShortcuts(hasNativeMenu: boolean) {
       }
       return;
     }
+    // nudge / trim to playhead / match frame (e.code: Shift and Alt change e.key on some layouts)
+    if (e.code === 'Comma' || e.code === 'Period' || [',', '.', '<', '>'].includes(k)) {
+      const left = e.code === 'Comma' || k === ',' || k === '<';
+      s.nudge((left ? -1 : 1) * (e.shiftKey ? 5 : 1));
+      return done();
+    }
+    if (e.code === 'BracketLeft' || e.code === 'BracketRight' || k === '[' || k === ']') {
+      s.trimToPlayhead(e.code === 'BracketLeft' || k === '[' ? 'start' : 'end', e.altKey);
+      return done();
+    }
+    if ((k === 'f' || k === 'F') && !e.altKey) { matchFrame(); return done(); }
     if (e.shiftKey && ['$', '4', '%', '5', '^', '6', '*', '8'].includes(k)) {
       const map: Record<string, any> = { '$': 'edit', '4': 'edit', '%': 'color', '5': 'color', '^': 'audio', '6': 'audio', '*': 'deliver', '8': 'deliver' };
       s.set({ page: map[k] });

@@ -3,8 +3,8 @@
 import { create } from 'zustand';
 import type { Clip, MediaItem, Page, Project, Tool, Track, Transition, TitleData, ColorGrade, Marker, Still } from './types';
 import {
-  baseClip, clearRange, clipEnd, defaultGrade, defaultTitle, newProject, newTrack, projectDuration, relinkedId, rippleRemove,
-  snapFrame, splitClip, uid, gapAt, trackClips,
+  baseClip, clearRange, clipEnd, defaultGrade, defaultTitle, newProject, newTrack, nudgeClips, projectDuration, relinkedId, rippleRemove,
+  snapFrame, splitClip, trimToPlayhead, uid, gapAt, trackClips,
 } from './model';
 import { canDeleteOptimized, canGenerateOptimized, carryMediaState, patchNodeGrade } from './model';
 import {
@@ -86,7 +86,8 @@ interface State {
   // timeline
   setPlayhead: (t: number) => void;
   togglePlay: () => void;
-  addMediaToTimeline: (mediaId: string, opts?: { trackId?: string; time?: number; insert?: boolean; srcIn?: number; srcOut?: number; onTop?: boolean }) => void;
+  /** `speed` plays the source range faster/slower (fit to fill); the clip lasts (srcOut - srcIn) / speed. */
+  addMediaToTimeline: (mediaId: string, opts?: { trackId?: string; time?: number; insert?: boolean; srcIn?: number; srcOut?: number; onTop?: boolean; speed?: number }) => void;
   openInSource: (mediaId: string) => void;
   addTitle: (time?: number, trackId?: string, data?: Partial<TitleData>) => void;
   addSolid: (color: string, time?: number) => void;
@@ -98,6 +99,10 @@ interface State {
   updateNodeGrade: (id: string, node: number, patch: Partial<ColorGrade>, live?: boolean) => void;
   deleteClips: (ids: string[], ripple?: boolean) => void;
   splitAt: (t: number, ids?: string[]) => void;
+  /** Move the selected clips (and linked partners) by `frames` frames, overwriting what they land on. */
+  nudge: (frames: number) => void;
+  /** Trim the start / end of the selected clips under the playhead to the playhead (ripple: close the gap). */
+  trimToPlayhead: (edge: 'start' | 'end', ripple: boolean) => void;
   setTransition: (clipId: string, tr: Transition | undefined) => void;
   duplicateClips: (ids: string[]) => void;
   closeGap: (trackId: string, t: number) => void;
@@ -381,7 +386,8 @@ export const useStore = create<State>((set, get) => ({
     const start = snapFrame(opts.time ?? projectDuration(p), fps);
     const srcIn = Math.max(0, opts.srcIn ?? 0);
     const srcOut = opts.srcOut ?? (m.kind === 'image' ? srcIn + 5 : m.duration);
-    const dur = snapFrame(Math.max(1 / fps, srcOut - srcIn), fps) || 5;
+    const speed = opts.speed && opts.speed > 0 && m.kind !== 'image' ? opts.speed : 1;
+    const dur = snapFrame(Math.max(1 / fps, (srcOut - srcIn) / speed), fps) || 5;
     const freeOn = (tid: string) => !p.clips.some((c) => c.trackId === tid && c.start < start + dur - 1e-6 && clipEnd(c) > start + 1e-6);
     // a locked target track is treated like an unknown one (falls back to a free track)
     let vTrack = p.tracks.find((t) => t.id === opts.trackId && t.kind === 'video' && !t.locked) || [...p.tracks].reverse().find((t) => t.kind === 'video' && !t.locked);
@@ -397,8 +403,8 @@ export const useStore = create<State>((set, get) => ({
     const linkId = isVisual && m.hasAudio ? uid() : undefined;
     const newClips: Clip[] = [];
     const inP = m.kind === 'image' ? 0 : srcIn;
-    if (isVisual && vTrack) newClips.push(baseClip({ trackId: vTrack.id, kind: 'media', mediaId, name: m.name, start, in: inP, duration: dur, linkId }));
-    if ((m.kind === 'audio' || m.hasAudio) && aTrack && !(opts.onTop && isVisual)) newClips.push(baseClip({ trackId: aTrack.id, kind: 'media', mediaId, name: m.name, start, in: inP, duration: dur, linkId }));
+    if (isVisual && vTrack) newClips.push(baseClip({ trackId: vTrack.id, kind: 'media', mediaId, name: m.name, start, in: inP, duration: dur, speed, linkId }));
+    if ((m.kind === 'audio' || m.hasAudio) && aTrack && !(opts.onTop && isVisual)) newClips.push(baseClip({ trackId: aTrack.id, kind: 'media', mediaId, name: m.name, start, in: inP, duration: dur, speed, linkId }));
     if (newClips.length === 1) newClips[0].linkId = undefined;
     if (!newClips.length) return;
     s.commit((proj) => {
@@ -503,6 +509,30 @@ export const useStore = create<State>((set, get) => ({
       return { ...c, linkId: rightLinks.get(c.linkId) };
     });
     get().commit((proj) => ({ ...proj, clips: final }));
+  },
+  nudge: (frames) => {
+    const s = get();
+    if (!s.selection.length) return;
+    const ids = withLinked(s.project, s.selection);
+    const locked = new Set(s.project.tracks.filter((x) => x.locked).map((x) => x.id));
+    s.commit((p) => {
+      const clips = nudgeClips(p.clips, ids, frames, p.fps, locked);
+      return clips === p.clips ? p : { ...p, clips };
+    });
+  },
+  trimToPlayhead: (edge, ripple) => {
+    const s = get();
+    const p = s.project;
+    const locked = new Set(p.tracks.filter((x) => x.locked).map((x) => x.id));
+    const t = snapFrame(s.playhead, p.fps);
+    const r = s.selection.length ? trimToPlayhead(p.clips, withLinked(p, s.selection), t, edge, ripple, p.fps, locked) : null;
+    if (!r) { s.toast(`Trim ${edge === 'start' ? 'start' : 'end'}: put the playhead inside a selected clip`); return; }
+    s.commit((proj) => ({ ...proj, clips: r.clips }));
+    // after a ripple start trim the new first frame sits where the clip started
+    if (ripple && edge === 'start') {
+      const first = r.clips.find((c) => c.id === r.trimmed[0]);
+      if (first) set({ playhead: first.start });
+    }
   },
   setTransition: (clipId, tr) => get().commit((p) => ({ ...p, clips: p.clips.map((c) => (c.id === clipId ? { ...c, transitionIn: tr } : c)) })),
   duplicateClips: (ids) => {

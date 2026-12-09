@@ -9,7 +9,7 @@ const RULES: { title: string; test: (key: string, desc: string) => boolean }[] =
   { title: 'Tools', test: (_k, d) => /\btool\b/i.test(d) },
   { title: 'Playback & Navigation', test: (_k, d) => /\bplay\b|shuttle|step|edit point|go to/i.test(d) },
   { title: 'Timeline', test: (_k, d) => /zoom|snapping|select all/i.test(d) },
-  { title: 'Editing', test: (_k, d) => /split|delete|duplicate|dissolve|transition|link|enable|ripple|trim|paste|copy|cut/i.test(d) },
+  { title: 'Editing', test: (_k, d) => /split|delete|duplicate|dissolve|transition|link|enable|ripple|trim|nudge|paste|copy|cut/i.test(d) },
   { title: 'Project & Pages', test: (_k, d) => /page|save|open|import|export|undo|redo|project|this list|shortcut/i.test(d) },
 ];
 
