@@ -7,6 +7,7 @@ import { formatTC } from '../model';
 import { Icon, IconButton } from './ui';
 import { exportSrt, importSrt } from '../subtitles';
 import HistoryPanel from './HistoryPanel';
+import { TimelinesBin } from './TimelineSwitcher';
 
 export async function importViaDialog() {
   const paths = await api.openMediaDialog();
@@ -47,6 +48,7 @@ function MediaPool() {
         <IconButton icon="grid" title="Grid / list view" onClick={() => setView(view === 'grid' ? 'list' : 'grid')} />
         <IconButton icon="trash" title="Remove selected from project" disabled={!selected.length} onClick={() => useStore.getState().removeMedia(selected)} />
       </div>
+      <TimelinesBin filter={filter} />
       {media.length === 0 ? (
         <div className="empty-hint" onClick={importViaDialog}>
           <Icon name="folder" size={36} />

@@ -135,6 +135,7 @@ const paths: Record<string, string> = {
   export: 'M12 3v12M7 8l5-5 5 5M5 14v6h14v-6',
   grid: 'M4 4h16v16H4zM4 12h16M12 4v16',
   scissors: 'M6 6a3 3 0 1 0 0 .1M6 18a3 3 0 1 0 0 .1M8.5 7.5L20 18M8.5 16.5L20 6',
+  timeline: 'M3 4h18v16H3zM6 8h7M9 12h9M6 16h5M15 4v16',
 };
 
 export function Icon({ name, size = 16, fill }: { name: keyof typeof paths | string; size?: number; fill?: boolean }) {

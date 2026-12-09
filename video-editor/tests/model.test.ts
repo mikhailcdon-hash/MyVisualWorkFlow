@@ -349,3 +349,109 @@ describe('color nodes', () => {
     expect(cloneGradeNodes([])).toBeUndefined();
   });
 });
+
+import {
+  activeTimeline, addTimeline, deleteTimelineIn, duplicateTimelineIn, listTimelines, mediaInUse,
+  removeMediaEverywhere, renameTimelineIn, sanitizeTimelines, switchToTimeline, timelineView,
+} from '../src/model';
+
+describe('multiple timelines', () => {
+  const withEdit = () => {
+    const p = newProject();
+    const v = p.tracks[1].id, a = p.tracks[2].id;
+    const c1 = baseClip({ trackId: v, kind: 'media', mediaId: 'm1', name: 'A', start: 0, duration: 3, linkId: 'L1' });
+    const c2 = baseClip({ trackId: a, kind: 'media', mediaId: 'm1', name: 'A', start: 0, duration: 3, linkId: 'L1' });
+    return { ...p, clips: [c1, c2], markers: [{ id: 'mk', time: 1, color: '#fff', note: '' }] };
+  };
+
+  it('old projects read as one timeline named "Timeline 1"', () => {
+    const p = newProject();
+    expect(activeTimeline(p).name).toBe('Timeline 1');
+    expect(listTimelines(p).map((t) => t.name)).toEqual(['Timeline 1']);
+    expect(switchToTimeline(p, 'nope')).toBe(p);
+    expect(deleteTimelineIn(p, activeTimeline(p).id)).toBe(p); // never the last one
+  });
+
+  it('new timeline is empty with the default tracks and becomes active; switching swaps back', () => {
+    const p = withEdit();
+    const q = addTimeline(p, undefined, { playhead: 2.5, inPoint: 1, outPoint: null }, 1000);
+    expect(activeTimeline(q).name).toBe('Timeline 2');
+    expect(q.clips).toEqual([]);
+    expect(q.markers).toEqual([]);
+    expect(q.tracks.map((t) => t.name)).toEqual(['V2', 'V1', 'A1', 'A2']);
+    expect(q.timelines!.length).toBe(1);
+    expect(listTimelines(q).map((t) => [t.name, t.active])).toEqual([['Timeline 1', false], ['Timeline 2', true]]);
+    const firstId = listTimelines(q)[0].id;
+    expect(timelineView(q, firstId)).toEqual({ playhead: 2.5, inPoint: 1, outPoint: null });
+    const r = switchToTimeline(q, firstId);
+    expect(r.clips).toBe(p.clips);
+    expect(r.tracks).toBe(p.tracks);
+    expect(r.markers).toBe(p.markers);
+    expect(activeTimeline(r).name).toBe('Timeline 1');
+    // order is stable across switches
+    expect(listTimelines(r).map((t) => t.name)).toEqual(['Timeline 1', 'Timeline 2']);
+    expect(describeChange(q, r)).toBe('Switch to Timeline 1');
+    expect(describeChange(p, q)).toBe('New timeline: Timeline 2');
+  });
+
+  it('duplicate copies the edit with fresh ids and remapped tracks/links', () => {
+    const p = withEdit();
+    const q = duplicateTimelineIn(p, undefined, undefined, 5);
+    expect(activeTimeline(q).name).toBe('Timeline 1 Copy');
+    expect(q.clips.length).toBe(2);
+    const trackIds = new Set(q.tracks.map((t) => t.id));
+    for (const c of q.clips) {
+      expect(trackIds.has(c.trackId)).toBe(true);
+      expect(p.clips.some((o) => o.id === c.id)).toBe(false);
+    }
+    expect(q.clips[0].linkId).toBe(q.clips[1].linkId);
+    expect(q.clips[0].linkId).not.toBe('L1');
+    expect(q.markers[0].id).not.toBe('mk');
+    expect(describeChange(p, q)).toBe('Duplicate timeline: Timeline 1 Copy');
+    // the original is untouched in the list
+    expect(q.timelines![0].clips).toBe(p.clips);
+  });
+
+  it('renames active and inactive timelines', () => {
+    const q = addTimeline(withEdit(), 'Rough cut', undefined, 10);
+    const first = listTimelines(q)[0].id;
+    const r = renameTimelineIn(q, first, '  Assembly ');
+    expect(listTimelines(r).map((t) => t.name)).toEqual(['Assembly', 'Rough cut']);
+    const s = renameTimelineIn(r, activeTimeline(r).id, 'Final');
+    expect(activeTimeline(s).name).toBe('Final');
+    expect(renameTimelineIn(s, first, '   ')).toBe(s);
+    expect(describeChange(r, s)).toBe('Rename timeline to Final');
+  });
+
+  it('deleting the active timeline switches to its neighbour', () => {
+    const p = withEdit();
+    const q = addTimeline(addTimeline(p, undefined, undefined, 10), undefined, undefined, 20); // T1, T2, T3 (active)
+    expect(listTimelines(q).map((t) => t.name)).toEqual(['Timeline 1', 'Timeline 2', 'Timeline 3']);
+    const r = deleteTimelineIn(q, activeTimeline(q).id);
+    expect(listTimelines(r).map((t) => t.name)).toEqual(['Timeline 1', 'Timeline 2']);
+    expect(activeTimeline(r).name).toBe('Timeline 2');
+    expect(describeChange(q, r)).toBe('Delete timeline: Timeline 3');
+    const t1 = listTimelines(r)[0].id;
+    const s = deleteTimelineIn(r, t1); // inactive
+    expect(listTimelines(s).map((t) => t.name)).toEqual(['Timeline 2']);
+    expect(deleteTimelineIn(s, activeTimeline(s).id)).toBe(s);
+  });
+
+  it('media used on an inactive timeline counts as used and is removed everywhere', () => {
+    const p = withEdit();
+    const q = addTimeline(p, undefined, undefined, 10);
+    expect(q.clips.length).toBe(0);
+    expect(mediaInUse(q).has('m1')).toBe(true);
+    const r = removeMediaEverywhere(q, ['m1']);
+    expect(mediaInUse(r).has('m1')).toBe(false);
+    expect(r.timelines![0].clips.length).toBe(0);
+    expect(removeMediaEverywhere(p, ['m1']).timelines).toBeUndefined();
+  });
+
+  it('sanitizes timelines read from a file', () => {
+    expect(sanitizeTimelines(undefined)).toBeUndefined();
+    const t = sanitizeTimelines([{ id: 'a', name: 'X', tracks: [], clips: [] }, { bad: true }])!;
+    expect(t.length).toBe(1);
+    expect(t[0].markers).toEqual([]);
+  });
+});

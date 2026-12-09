@@ -291,6 +291,8 @@ export function clipBox(c: Clip, media: MediaItem | undefined, W: number, H: num
 
 /** A short human description of what changed between two project snapshots (for the History panel). */
 export function describeChange(a: Project, b: Project): string {
+  const tl = describeTimelineChange(a, b);
+  if (tl) return tl;
   const ac = new Map(a.clips.map((c) => [c.id, c]));
   const bc = new Map(b.clips.map((c) => [c.id, c]));
   const added = b.clips.filter((c) => !ac.has(c.id));
@@ -485,7 +487,7 @@ export function offsetGainDb(g: number, db: number): number {
 // Node 1 is `clip.color` (so older projects load unchanged); `clip.nodes` holds
 // nodes 2, 3, … which are applied one after another on top of node 1.
 import type { GradeNode } from './types';
-import { isIdentity as curvesAreIdentity } from './engine/curves';
+import { isIdentity as curvesAreIdentity, isNeutralHueCurves } from './engine/curves';
 
 /** True when a grade leaves the image unchanged (so the renderer can skip it). */
 export function isNeutralGrade(g: ColorGrade): boolean {
@@ -495,7 +497,7 @@ export function isNeutralGrade(g: ColorGrade): boolean {
   return zero(g.lift) && zero(g.gamma) && zero(g.gain) && zero(g.offset) &&
     g.exposure === 0 && g.contrast === 1 && g.saturation === 1 && g.temperature === 0 && g.tint === 0 &&
     g.hue === 0 && g.highlights === 0 && g.shadows === 0 && g.vignette === 0 &&
-    !g.blur && !g.sharpen && !g.grain && !g.lutId && curvesAreIdentity(g.curves) && !qualOn;
+    !g.blur && !g.sharpen && !g.grain && !g.lutId && curvesAreIdentity(g.curves) && isNeutralHueCurves(g.hueCurves) && !qualOn;
 }
 
 /** A fresh serial node with a neutral grade. */
@@ -564,4 +566,193 @@ export function gradeChain(c: Clip): ColorGrade[] {
 /** True when any node of the clip changes the image (for the "graded" dots). */
 export function clipHasGrade(c: Clip): boolean {
   return !isNeutralGrade(c.color) || (c.nodes || []).some((n) => !isNeutralGrade(n.grade));
+}
+
+// ---------- multiple timelines ----------
+// The active timeline always lives in project.tracks / clips / markers, so the
+// whole app keeps reading the edit from there. project.timelines holds the
+// other (inactive) timelines; switching swaps one in and stashes the current
+// one. Projects without these fields have a single timeline, "Timeline 1".
+import type { Marker, TimelineData } from './types';
+
+export const DEFAULT_TIMELINE_ID = 'tl-main';
+export const DEFAULT_TIMELINE_NAME = 'Timeline 1';
+
+/** Per-timeline view state remembered while a timeline is inactive. */
+export interface TimelineView { playhead?: number; inPoint?: number | null; outPoint?: number | null }
+
+export interface TimelineInfo { id: string; name: string; created: number; active: boolean; clipCount: number; trackCount: number; duration: number }
+
+/** Id, name and creation time of the active timeline (defaults for older projects). */
+export function activeTimeline(p: Project): { id: string; name: string; created: number } {
+  return { id: p.activeTimelineId || DEFAULT_TIMELINE_ID, name: p.activeTimelineName || DEFAULT_TIMELINE_NAME, created: p.activeTimelineCreated ?? 0 };
+}
+
+export const timelineCount = (p: Project) => 1 + (p.timelines?.length ?? 0);
+
+const clipsDuration = (clips: Clip[]) => clips.reduce((d, c) => Math.max(d, clipEnd(c)), 0);
+
+/** Every timeline, the active one included, in creation order (stable across switches). */
+export function listTimelines(p: Project): TimelineInfo[] {
+  const a = activeTimeline(p);
+  const all: TimelineInfo[] = [
+    { ...a, active: true, clipCount: p.clips.length, trackCount: p.tracks.length, duration: clipsDuration(p.clips) },
+    ...(p.timelines || []).map((t) => ({ id: t.id, name: t.name, created: t.created, active: false, clipCount: t.clips.length, trackCount: t.tracks.length, duration: clipsDuration(t.clips) })),
+  ];
+  return all.sort((x, y) => x.created - y.created);
+}
+
+/** The remembered playhead / in-out points of an inactive timeline. */
+export function timelineView(p: Project, id: string): TimelineView {
+  const t = p.timelines?.find((x) => x.id === id);
+  return t ? { playhead: t.playhead, inPoint: t.inPoint, outPoint: t.outPoint } : {};
+}
+
+/** A name not used by any timeline: `base`, else `base 2`, `base 3`, … */
+export function uniqueTimelineName(p: Project, base: string): string {
+  const names = new Set(listTimelines(p).map((t) => t.name));
+  if (!names.has(base)) return base;
+  for (let i = 2; ; i++) if (!names.has(`${base} ${i}`)) return `${base} ${i}`;
+}
+
+/** Default name for a new timeline: "Timeline N" with the first free N. */
+export function nextTimelineName(p: Project): string {
+  const names = new Set(listTimelines(p).map((t) => t.name));
+  for (let i = timelineCount(p) + 1; ; i++) if (!names.has(`Timeline ${i}`)) return `Timeline ${i}`;
+}
+
+/** Creation stamp strictly after every existing timeline, so ordering stays stable. */
+function nextCreated(p: Project, now: number): number {
+  return Math.max(now, ...listTimelines(p).map((t) => t.created + 1));
+}
+
+function stashActive(p: Project, view?: TimelineView): TimelineData {
+  const a = activeTimeline(p);
+  const t: TimelineData = { id: a.id, name: a.name, created: a.created, tracks: p.tracks, clips: p.clips, markers: p.markers };
+  if (view?.playhead !== undefined) t.playhead = view.playhead;
+  if (view?.inPoint !== undefined) t.inPoint = view.inPoint;
+  if (view?.outPoint !== undefined) t.outPoint = view.outPoint;
+  return t;
+}
+
+function activate(p: Project, rest: TimelineData[], t: TimelineData): Project {
+  return {
+    ...p, tracks: t.tracks, clips: t.clips, markers: t.markers, timelines: rest,
+    activeTimelineId: t.id, activeTimelineName: t.name, activeTimelineCreated: t.created,
+  };
+}
+
+/** Make timeline `id` the active one (the current one is stored with `view`). Unknown or active id: unchanged. */
+export function switchToTimeline(p: Project, id: string, view?: TimelineView): Project {
+  if (id === activeTimeline(p).id) return p;
+  const target = p.timelines?.find((t) => t.id === id);
+  if (!target) return p;
+  return activate(p, [...p.timelines!.filter((t) => t.id !== id), stashActive(p, view)], target);
+}
+
+/** Add an empty timeline (default V2/V1/A1/A2 track layout) and make it active. */
+export function addTimeline(p: Project, name?: string, view?: TimelineView, now = Date.now()): Project {
+  const t: TimelineData = {
+    id: `tl-${uid()}`, name: uniqueTimelineName(p, name?.trim() || nextTimelineName(p)), created: nextCreated(p, now),
+    tracks: newProject().tracks, clips: [], markers: [],
+  };
+  return activate(p, [...(p.timelines || []), stashActive(p, view)], t);
+}
+
+/** Copies of tracks / clips / markers with fresh ids (track references and links remapped). */
+export function cloneTimelineContent(tracks: Track[], clips: Clip[], markers: Marker[]): { tracks: Track[]; clips: Clip[]; markers: Marker[] } {
+  const tmap = new Map(tracks.map((t) => [t.id, uid()]));
+  const lmap = new Map<string, string>();
+  const link = (l: string) => { if (!lmap.has(l)) lmap.set(l, uid()); return lmap.get(l)!; };
+  return {
+    tracks: tracks.map((t) => ({ ...t, id: tmap.get(t.id)! })),
+    clips: clips.map((c) => {
+      const n: Clip = { ...c, id: uid(), trackId: tmap.get(c.trackId) ?? c.trackId };
+      if (c.linkId) n.linkId = link(c.linkId);
+      return n;
+    }),
+    markers: markers.map((m) => ({ ...m, id: uid() })),
+  };
+}
+
+/** Duplicate timeline `id` (default: the active one) as "<name> Copy" and make the copy active. */
+export function duplicateTimelineIn(p: Project, id?: string, view?: TimelineView, now = Date.now()): Project {
+  const a = activeTimeline(p);
+  const src = !id || id === a.id ? { name: a.name, tracks: p.tracks, clips: p.clips, markers: p.markers } : p.timelines?.find((t) => t.id === id);
+  if (!src) return p;
+  const t: TimelineData = {
+    id: `tl-${uid()}`, name: uniqueTimelineName(p, `${src.name} Copy`), created: nextCreated(p, now),
+    ...cloneTimelineContent(src.tracks, src.clips, src.markers),
+  };
+  return activate(p, [...(p.timelines || []), stashActive(p, view)], t);
+}
+
+/** Rename a timeline (blank names are ignored). */
+export function renameTimelineIn(p: Project, id: string, name: string): Project {
+  const n = name.trim();
+  if (!n) return p;
+  if (id === activeTimeline(p).id) return n === activeTimeline(p).name ? p : { ...p, activeTimelineName: n };
+  const t = p.timelines?.find((x) => x.id === id);
+  if (!t || t.name === n) return p;
+  return { ...p, timelines: p.timelines!.map((x) => (x.id === id ? { ...x, name: n } : x)) };
+}
+
+/** Delete a timeline. The last one can't be deleted; deleting the active one switches to its neighbour first. */
+export function deleteTimelineIn(p: Project, id: string): Project {
+  if (timelineCount(p) <= 1) return p;
+  const list = listTimelines(p);
+  const i = list.findIndex((t) => t.id === id);
+  if (i < 0) return p;
+  let q = p;
+  if (list[i].active) q = switchToTimeline(p, (list[i + 1] || list[i - 1]).id);
+  const rest = (q.timelines || []).filter((t) => t.id !== id);
+  return { ...q, timelines: rest };
+}
+
+/** Ids of media used by clips on any timeline (active or not). */
+export function mediaInUse(p: Project): Set<string> {
+  const used = new Set<string>();
+  for (const c of p.clips) if (c.mediaId) used.add(c.mediaId);
+  for (const t of p.timelines || []) for (const c of t.clips) if (c.mediaId) used.add(c.mediaId);
+  return used;
+}
+
+/** Remove media from the pool and every clip that uses it, on all timelines. */
+export function removeMediaEverywhere(p: Project, ids: Iterable<string>): Project {
+  const gone = new Set(ids);
+  const keep = (c: Clip) => !c.mediaId || !gone.has(c.mediaId);
+  const timelines = p.timelines?.map((t) => (t.clips.every(keep) ? t : { ...t, clips: t.clips.filter(keep) }));
+  const out: Project = { ...p, media: p.media.filter((m) => !gone.has(m.id)), clips: p.clips.filter(keep) };
+  if (timelines) out.timelines = timelines;
+  return out;
+}
+
+/** Validate timelines read from a project file (bad entries dropped; undefined when absent). */
+export function sanitizeTimelines(raw: unknown): TimelineData[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  return raw
+    .filter((t) => t && typeof t.id === 'string' && Array.isArray(t.tracks) && Array.isArray(t.clips))
+    .map((t, i) => ({ ...t, name: typeof t.name === 'string' && t.name ? t.name : `Timeline ${i + 2}`, created: Number.isFinite(t.created) ? t.created : i + 1, markers: Array.isArray(t.markers) ? t.markers : [] }));
+}
+
+/** History label for a timeline-level change (switch, new, duplicate, rename, delete), or null. */
+export function describeTimelineChange(a: Project, b: Project): string | null {
+  if (a.timelines === b.timelines && a.activeTimelineId === b.activeTimelineId && a.activeTimelineName === b.activeTimelineName) return null;
+  const ta = activeTimeline(a), tb = activeTimeline(b);
+  const la = listTimelines(a), lb = listTimelines(b);
+  if (lb.length > la.length) {
+    const added = lb.find((t) => !la.some((x) => x.id === t.id));
+    const nm = added?.name ?? tb.name;
+    return (added && added.clipCount > 0) || / Copy( \d+)?$/.test(nm) ? `Duplicate timeline: ${nm}` : `New timeline: ${nm}`;
+  }
+  if (lb.length < la.length) {
+    const gone = la.find((t) => !lb.some((x) => x.id === t.id));
+    return `Delete timeline: ${gone?.name ?? ta.name}`;
+  }
+  if (ta.id !== tb.id) return `Switch to ${tb.name}`;
+  for (const t of lb) {
+    const o = la.find((x) => x.id === t.id);
+    if (o && o.name !== t.name) return `Rename timeline to ${t.name}`;
+  }
+  return null;
 }

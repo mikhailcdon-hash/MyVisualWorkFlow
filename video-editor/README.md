@@ -152,15 +152,16 @@ scripts/e2e.mjs  automated end-to-end test that drives the real app
 - [x] Reverse clip and stabilize clip (rendered in place with FFmpeg / vid.stab)
 - [x] Undo History panel, media pool hover-skimming, welcome screen / project manager with recent projects
 - [x] Recovers from GPU resets (WebGL context loss)
+- [x] Multiple timelines per project (toolbar switcher + Timelines section in the Media Pool)
+- [x] Hue vs Hue, Hue vs Sat, Hue vs Lum and Lum vs Sat curves (per color node)
 
 **Next**
 - [ ] Keyframes for color grades, plus a curve/graph editor for keyframes
 - [ ] Replace / fit-to-fill edits, ripple overwrite
 - [ ] Parallel/layer color nodes, window tracking
-- [ ] Hue vs Hue/Sat/Lum curves
 - [ ] Track-level audio effects and buses
 - [ ] Speed ramps and optical-flow retiming
-- [ ] Multicam editing, compound clips, nested timelines, multiple timelines per project
+- [ ] Multicam editing, compound clips, nested timelines
 - [ ] Auto-captions (speech to text)
 - [ ] Background render cache and GPU decoding via WebCodecs for 4K/8K smoothness
 - [ ] XML/EDL/OTIO interchange with other editors

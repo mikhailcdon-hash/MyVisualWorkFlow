@@ -11,7 +11,7 @@
 // The same engine renders preview frames and export frames, so exports match.
 import type { BlendMode, ColorGrade, Transform } from '../types';
 import { getLut, type Lut3D } from './lut';
-import { bakeCurves, isIdentity } from './curves';
+import { bakeCurves, bakeHueCurves, isIdentity, isNeutralHueCurves } from './curves';
 
 export type LayerSource =
   | { kind: 'element'; el: TexImageSource; w: number; h: number }
@@ -55,6 +55,8 @@ uniform sampler3D u_lut;
 uniform sampler2D u_curve;
 uniform sampler2D u_orig; // ungraded source for the before/after split when u_tex is a node result
 uniform float u_hasOrig;
+uniform sampler2D u_hueCurve; // 256x1 float: r hue shift (turns), g sat mult, b lum stops (by hue), a sat mult (by luma)
+uniform float u_hasHueCurve;
 uniform float u_hasCurve, u_blur, u_sharpen, u_grain, u_seed;
 uniform vec2 u_texel;
 uniform float u_wOn, u_wShape, u_wAngle, u_wSoft, u_wInvert;
@@ -96,6 +98,27 @@ vec3 rgb2hsl(vec3 c){
   return vec3(h, s, l);
 }
 
+vec3 hsl2rgb(vec3 hsl){ // h in degrees
+  vec3 k = mod(hsl.x / 30.0 + vec3(0.0, 8.0, 4.0), 12.0);
+  float a = hsl.y * min(hsl.z, 1.0 - hsl.z);
+  return hsl.z - a * clamp(min(k - 3.0, 9.0 - k), -1.0, 1.0);
+}
+
+// Hue vs Hue / Sat / Lum and Lum vs Sat, all keyed on the incoming color.
+// The hue shift runs along the same HSL hue axis the editor's rainbow shows.
+vec3 hueCurves(vec3 c){
+  vec3 hsl = rgb2hsl(c);
+  float chroma = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+  float w = smoothstep(0.0, 0.12, chroma); // near-greys have no stable hue: leave them alone
+  vec4 k = texture(u_hueCurve, vec2(hsl.x / 360.0 + 0.5 / 256.0, 0.5));
+  float ls = texture(u_hueCurve, vec2(dot(c, W709) * 255.0 / 256.0 + 0.5 / 256.0, 0.5)).a;
+  if (abs(k.r) * w > 0.0005) c = hsl2rgb(vec3(hsl.x + k.r * 360.0 * w, hsl.y, hsl.z));
+  float l = dot(c, W709);
+  c = mix(vec3(l), c, mix(1.0, k.g, w) * ls);
+  c *= exp2(k.b * w);
+  return clamp(c, 0.0, 1.0);
+}
+
 float qualMask(vec3 c){
   vec3 hsl = rgb2hsl(clamp(c, 0.0, 1.0));
   float dh = abs(mod(hsl.x - u_qHue + 540.0, 360.0) - 180.0);
@@ -125,6 +148,7 @@ vec3 grade(vec3 c){
   c = mix(vec3(l), c, u_sat);
   if (abs(u_hue) > 0.01) c = hueRotate(c, u_hue);
   c = clamp(c, 0.0, 1.0);
+  if (u_hasHueCurve > 0.5) c = hueCurves(c);
   if (u_qOn > 0.5) {
     float m = qualMask(c);
     vec3 q = c * exp2(u_qAdjExp);
@@ -253,6 +277,7 @@ export class GLRenderer {
   private textures = new Map<string, { tex: WebGLTexture; w: number; h: number; used: number }>();
   private lutTex = new Map<string, WebGLTexture>();
   private curveTex = new Map<string, { tex: WebGLTexture; used: number }>();
+  private hueCurveTex = new Map<string, WebGLTexture>(); // baked hue curves by JSON key (unit 4)
   private dummyLut: WebGLTexture;
   private dummy2D: WebGLTexture;
   private targets: Target[] = [];
@@ -442,6 +467,29 @@ export class GLRenderer {
     } else gl.bindTexture(gl.TEXTURE_2D, this.dummy2D);
     gl.uniform1i(u.u_curve, 2);
     gl.uniform1f(u.u_hasCurve, curves ? 1 : 0);
+    // unit 4: hue curves (skipped entirely when undefined/neutral)
+    const hc = on && !isNeutralHueCurves(g.hueCurves) ? g.hueCurves! : null;
+    gl.activeTexture(gl.TEXTURE4);
+    if (hc) {
+      const key = JSON.stringify(hc);
+      let tex = this.hueCurveTex.get(key);
+      if (!tex) {
+        tex = gl.createTexture()!;
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+        gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 256, 1, 0, gl.RGBA, gl.FLOAT, bakeHueCurves(hc));
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); // hue wraps around
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        this.hueCurveTex.set(key, tex);
+        if (this.hueCurveTex.size > 64) { const [k0, v0] = this.hueCurveTex.entries().next().value!; gl.deleteTexture(v0); this.hueCurveTex.delete(k0); }
+      }
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+    } else gl.bindTexture(gl.TEXTURE_2D, this.dummy2D);
+    gl.uniform1i(u.u_hueCurve, 4);
+    gl.uniform1f(u.u_hasHueCurve, hc ? 1 : 0);
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform4fv(u.u_lift, g.lift);
     gl.uniform4fv(u.u_gamma, g.gamma);

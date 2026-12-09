@@ -30,7 +30,8 @@ export default function App() {
   const page = useStore((s) => s.page);
   const projName = useStore((s) => s.project.name);
   const dirty = useStore((s) => s.dirty);
-  useEffect(() => { document.title = `${projName}${dirty ? ' •' : ''} – MyVideo`; }, [projName, dirty]);
+  const tlName = useStore((s) => s.project.activeTimelineName);
+  useEffect(() => { document.title = `${projName} – ${tlName || 'Timeline 1'}${dirty ? ' •' : ''} – MyVideo`; }, [projName, tlName, dirty]);
   const showShortcuts = useStore((s) => s.showShortcuts);
   const [dropping, setDropping] = useState(false);
 

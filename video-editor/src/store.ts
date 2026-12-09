@@ -7,6 +7,11 @@ import {
   snapFrame, splitClip, uid, gapAt, trackClips,
 } from './model';
 import { patchNodeGrade } from './model';
+import {
+  activeTimeline, addTimeline, deleteTimelineIn, duplicateTimelineIn, listTimelines, removeMediaEverywhere, renameTimelineIn,
+  switchToTimeline, timelineView,
+} from './model';
+import type { TimelineView } from './model';
 import { api } from './api';
 
 export interface Toast { id: string; text: string; kind: 'info' | 'error' | 'success' }
@@ -98,6 +103,13 @@ interface State {
   removeTrack: (id: string) => void;
   updateTrack: (id: string, patch: Partial<Track>, live?: boolean) => void;
 
+  // timelines (the active one is project.tracks/clips/markers; see model.ts)
+  newTimeline: (name?: string) => void;
+  duplicateTimeline: (id?: string) => void;
+  renameTimeline: (id: string, name: string) => void;
+  deleteTimeline: (id: string) => void;
+  switchTimeline: (id: string) => void;
+
   // markers
   addMarker: (t: number) => void;
   updateMarker: (id: string, patch: Partial<Marker>) => void;
@@ -118,6 +130,23 @@ export function withLinked(p: Project, ids: string[]): string[] {
   const links = new Set(p.clips.filter((c) => set.has(c.id) && c.linkId).map((c) => c.linkId));
   for (const c of p.clips) if (c.linkId && links.has(c.linkId)) set.add(c.id);
   return [...set];
+}
+
+/**
+ * Commit a timeline swap: `fn` gets the outgoing timeline's view (playhead,
+ * in/out) to remember; afterwards playback stops, the selection is cleared and
+ * the incoming timeline's view (`target`, default playhead 0) is restored.
+ */
+function timelineCommit(fn: (p: Project, view: TimelineView) => Project, target: TimelineView) {
+  const s = useStore.getState();
+  const view: TimelineView = { playhead: s.playhead, inPoint: s.inPoint, outPoint: s.outPoint };
+  const before = s.project;
+  s.commit((p) => fn(p, view));
+  if (useStore.getState().project === before) return;
+  useStore.setState({
+    playing: false, shuttle: 1, selection: [], colorNode: 0, scrollX: 0, viewerMode: 'timeline',
+    playhead: target.playhead ?? 0, inPoint: target.inPoint ?? null, outPoint: target.outPoint ?? null,
+  });
 }
 
 export const useStore = create<State>((set, get) => ({
@@ -258,8 +287,9 @@ export const useStore = create<State>((set, get) => ({
   },
   removeMedia: (ids) => {
     const set_ = new Set(ids);
-    get().commit((p) => ({ ...p, media: p.media.filter((m) => !set_.has(m.id)), clips: p.clips.filter((c) => !c.mediaId || !set_.has(c.mediaId)) }));
-    set({ selectedMedia: [] });
+    // clips using the media are removed on every timeline, not just the active one
+    get().commit((p) => removeMediaEverywhere(p, set_));
+    set((s) => ({ selectedMedia: [], selection: s.selection.filter((id) => s.project.clips.some((c) => c.id === id)) }));
   },
   relinkCheck: async () => {
     if (!api.available) return;
@@ -458,6 +488,24 @@ export const useStore = create<State>((set, get) => ({
   }),
   updateTrack: (id, patch, live) => {
     get().liveCommit((p: Project) => ({ ...p, tracks: p.tracks.map((t) => (t.id === id ? { ...t, ...patch } : t)) }), live);
+  },
+
+  newTimeline: (name) => timelineCommit((p, view) => addTimeline(p, name, view), {}),
+  duplicateTimeline: (id) => timelineCommit((p, view) => duplicateTimelineIn(p, id, view), {}),
+  renameTimeline: (id, name) => get().commit((p) => renameTimelineIn(p, id, name)),
+  deleteTimeline: (id) => {
+    const p = get().project;
+    if (listTimelines(p).length <= 1) { get().toast('A project needs at least one timeline', 'info'); return; }
+    if (id !== activeTimeline(p).id) { get().commit((q) => deleteTimelineIn(q, id)); return; }
+    const list = listTimelines(p);
+    const i = list.findIndex((t) => t.id === id);
+    const neighbour = list[i + 1] || list[i - 1];
+    timelineCommit((q) => deleteTimelineIn(q, id), timelineView(p, neighbour.id));
+  },
+  switchTimeline: (id) => {
+    const p = get().project;
+    if (id === activeTimeline(p).id || !p.timelines?.some((t) => t.id === id)) return;
+    timelineCommit((q, view) => switchToTimeline(q, id, view), timelineView(p, id));
   },
 
   addMarker: (t) => get().commit((p) => ({ ...p, markers: [...p.markers, { id: uid(), time: snapFrame(t, p.fps), color: '#4aa8ff', note: '' }] })),

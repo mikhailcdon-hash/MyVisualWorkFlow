@@ -1,14 +1,44 @@
 // Custom curves editor (master/Y plus R, G, B). Click to add a point, drag to
-// move it, double-click a point to delete it.
+// move it, double-click a point to delete it. A mode switch on top swaps in the
+// Resolve-style hue curves (Hue vs Hue / Sat / Lum, Lum vs Sat).
 import React, { useEffect, useRef, useState } from 'react';
-import type { CurvePoint, Curves } from '../types';
-import { curveFn, identityCurves } from '../engine/curves';
+import type { CurvePoint, Curves, HueCurves } from '../types';
+import { curveFn, identityCurves, isNeutralHueCurves } from '../engine/curves';
+import HueCurvesEditor, { HUE_MODE_LABEL, type HueMode } from './HueCurvesEditor';
 
 type Ch = keyof Curves;
 const COLORS: Record<Ch, string> = { y: '#e6e6e6', r: '#ff5c5c', g: '#5cff7a', b: '#5c9dff' };
 const SIZE = 200;
 
-export default function CurvesEditor({ value, onChange }: { value?: Curves; onChange: (c: Curves, live: boolean) => void }) {
+type Mode = 'custom' | HueMode;
+const MODES: Mode[] = ['custom', 'hueHue', 'hueSat', 'hueLum', 'lumSat'];
+
+export default function CurvesEditor({ value, onChange, hue, onHueChange }: {
+  value?: Curves; onChange: (c: Curves, live: boolean) => void;
+  hue?: HueCurves; onHueChange?: (h: HueCurves, live: boolean) => void;
+}) {
+  const [mode, setMode] = useState<Mode>('custom');
+  const flat = (k: HueMode) => isNeutralHueCurves(hue && { hueHue: [], hueSat: [], hueLum: [], [k]: hue[k] });
+  return (
+    <div className="curves-wrap">
+      {onHueChange && (
+        <div className="curves-modes">
+          {MODES.map((m) => (
+            <button key={m} className={`small-btn${mode === m ? ' active' : ''}`} onClick={() => setMode(m)}
+              title={m === 'custom' ? 'Custom Y/R/G/B curves' : `${HUE_MODE_LABEL[m]} curve`}>
+              {m === 'custom' ? 'Custom' : HUE_MODE_LABEL[m]}{m !== 'custom' && !flat(m) ? ' •' : ''}
+            </button>
+          ))}
+        </div>
+      )}
+      {mode === 'custom' || !onHueChange
+        ? <CustomCurves value={value} onChange={onChange} />
+        : <HueCurvesEditor mode={mode} value={hue} onChange={onHueChange} />}
+    </div>
+  );
+}
+
+function CustomCurves({ value, onChange }: { value?: Curves; onChange: (c: Curves, live: boolean) => void }) {
   const curves = value ?? identityCurves();
   const [ch, setCh] = useState<Ch>('y');
   const ref = useRef<HTMLCanvasElement>(null);

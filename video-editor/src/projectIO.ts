@@ -3,7 +3,7 @@ import { useStore } from './store';
 import { api } from './api';
 import type { Project } from './types';
 import { parseCube, registerLut } from './engine/lut';
-import { newProject } from './model';
+import { newProject, sanitizeTimelines } from './model';
 import { getEngine } from './engine/preview';
 
 export function serialize(p: Project) {
@@ -25,6 +25,8 @@ export function deserialize(json: string): Project {
     luts: raw.luts || [],
     markers: raw.markers || [],
   };
+  const timelines = sanitizeTimelines(raw.timelines);
+  if (timelines) p.timelines = timelines; else delete p.timelines;
   delete (p as any).app;
   return p;
 }

@@ -38,9 +38,6 @@ export async function exportProject(p: Project, o: ExportOptions, onProgress: (p
     setTimeout(res, 5000);
   })));
 
-  const canvas = document.createElement('canvas');
-  const r = new GLRenderer(canvas);
-  r.resize(p.width, p.height, scale);
 
   // audio: shift/trim clips into the export range
   const audioClips: ExportSettings['audioClips'] = [];
@@ -70,8 +67,13 @@ export async function exportProject(p: Project, o: ExportOptions, onProgress: (p
   // audio-only formats: no frames to render, ffmpeg just mixes the audio
   if (o.codec === 'wav' || o.codec === 'm4a' || o.codec === 'mp3') {
     onProgress({ frame: 0, total: 1, fps: 0, eta: 0 });
-    try { return await api.exportFinish(); } catch (e) { await api.exportCancel(); throw e; } finally { r.gl.getExtension('WEBGL_lose_context')?.loseContext(); }
+    try { return await api.exportFinish(); } catch (e) { await api.exportCancel(); throw e; }
   }
+
+
+  const canvas = document.createElement('canvas');
+  const r = new GLRenderer(canvas);
+  r.resize(p.width, p.height, scale);
 
   interface Dec { id: string; openFrame: number; next: number; w: number; h: number; lastFrame: Uint8Array | null; lastUsed: number }
   const decs = new Map<string, Dec>();

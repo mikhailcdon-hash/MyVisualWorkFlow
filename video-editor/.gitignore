@@ -6,3 +6,4 @@ release/
 test-output/
 scripts/dbg.mjs
 scripts/dbg2.mjs
+scripts/dbg3.mjs

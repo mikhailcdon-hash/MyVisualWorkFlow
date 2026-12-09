@@ -76,7 +76,7 @@ export default function Viewer({ showTransport = true, title, allowSource = fals
             <button className={mode === 'timeline' ? 'active' : ''} onClick={() => useStore.setState({ viewerMode: 'timeline' })} title="Timeline viewer">Timeline</button>
           </div>
         )}
-        <span className="viewer-title">{mode === 'source' ? srcMedia?.name ?? 'Source' : title ?? p.name}</span>
+        <span className="viewer-title">{mode === 'source' ? srcMedia?.name ?? 'Source' : title ?? `${p.name} – ${p.activeTimelineName || 'Timeline 1'}`}</span>
         <span className="viewer-info">{mode === 'source' ? (srcMedia?.width ? `${srcMedia.width}×${srcMedia.height}` : '') : `${p.width}×${p.height} · ${p.fps} fps`}</span>
         <div className="viewer-opts">
           <select value={previewScale} onChange={(e) => useStore.setState({ previewScale: +e.target.value })} title="Preview quality">

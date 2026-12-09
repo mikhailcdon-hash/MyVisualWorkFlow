@@ -68,6 +68,8 @@ export interface PowerWindow {
 
 export type CurvePoint = [number, number];
 export interface Curves { y: CurvePoint[]; r: CurvePoint[]; g: CurvePoint[]; b: CurvePoint[] }
+/** Resolve-style hue curves. x = input hue 0..1 (wraps), y = adjustment, 0.5 = neutral (see engine/curves.ts). */
+export interface HueCurves { hueHue: CurvePoint[]; hueSat: CurvePoint[]; hueLum: CurvePoint[]; lumSat?: CurvePoint[] }
 
 /** Primary color corrector, modelled on the lift/gamma/gain wheels found in grading suites. */
 export interface ColorGrade {
@@ -89,6 +91,7 @@ export interface ColorGrade {
   sharpen?: number; // 0..2
   grain?: number; // 0..1
   curves?: Curves;
+  hueCurves?: HueCurves; // undefined = no effect
   qualifier?: Qualifier;
   window?: PowerWindow;
   lutId: string | null;
@@ -226,6 +229,28 @@ export interface Project {
   gallery?: Still[];
   markers: Marker[];
   masterVolume: number;
+  /**
+   * Multiple timelines: the active edit always lives in `tracks` / `clips` /
+   * `markers`; this list holds the other (inactive) timelines. Absent in older
+   * projects, which then have one timeline ("Timeline 1").
+   */
+  timelines?: TimelineData[];
+  activeTimelineId?: string;
+  activeTimelineName?: string;
+  activeTimelineCreated?: number;
+}
+
+/** A stored (inactive) timeline. `playhead` / in-out points are remembered per timeline. */
+export interface TimelineData {
+  id: string;
+  name: string;
+  created: number;
+  tracks: Track[];
+  clips: Clip[];
+  markers: Marker[];
+  playhead?: number;
+  inPoint?: number | null;
+  outPoint?: number | null;
 }
 
 export type Page = 'edit' | 'color' | 'audio' | 'deliver';

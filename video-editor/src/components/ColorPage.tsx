@@ -111,7 +111,7 @@ function GradePanel({ clip: c }: { clip: Clip }) {
             <Slider label="Vignette" value={g.vignette} min={0} max={1} step={0.01} def={0} onChange={(v, l) => up({ vignette: v }, l)} />
           </div>
         )}
-        {tab === 'curves' && <CurvesEditor value={g.curves} onChange={(cv, l) => up({ curves: cv }, l)} />}
+        {tab === 'curves' && <CurvesEditor value={g.curves} onChange={(cv, l) => up({ curves: cv }, l)} hue={g.hueCurves} onHueChange={(hc, l) => up({ hueCurves: hc }, l)} />}
         {tab === 'qualifier' && <QualifierPanel g={g} up={up} />}
         {tab === 'window' && <WindowPanel g={g} up={up} />}
         {tab === 'effects' && (

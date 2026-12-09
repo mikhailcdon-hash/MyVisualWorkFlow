@@ -569,3 +569,49 @@ input[type='color'] { padding: 0; width: 44px; height: 22px; background: none; }
 .grade-actions { display: flex; gap: 4px; flex-wrap: nowrap; }
 .grade-actions .small-btn { padding: 3px 7px; font-size: 11px; white-space: nowrap; }
 .grade-actions .match-select { max-width: 96px; }
+
+/* hue curves (Color page → Curves tab) */
+.curves-wrap { display: flex; flex-direction: column; }
+.curves-modes { display: flex; flex-wrap: wrap; gap: 4px; padding: 8px 10px 0; }
+.curves-modes .small-btn { margin-right: 0; }
+.hue-curves { display: flex; gap: 12px; padding: 8px 10px; align-items: flex-start; }
+.hue-curves canvas { width: 256px; height: 160px; cursor: crosshair; border: 1px solid var(--line2); border-radius: 3px; flex: none; touch-action: none; }
+.hue-curves-side { display: flex; flex-direction: column; gap: 4px; min-width: 120px; }
+.hue-curves-readout { min-height: 28px; font-variant-numeric: tabular-nums; }
+
+/* ---------- multiple timelines: toolbar dropdown + media pool bin ---------- */
+.tl-switcher { display: inline-flex; align-items: center; gap: 5px; max-width: 200px; padding: 2px 7px; font-size: 11px; background: var(--bg1); border-color: var(--line2); color: var(--text); }
+.tl-switcher.open, .tl-switcher:hover:not(:disabled) { background: var(--bg4); }
+.tl-switcher .icon { color: var(--accent); flex: none; }
+.tl-switcher-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.tl-switcher-count { flex: none; min-width: 14px; padding: 0 4px; border-radius: 7px; background: var(--bg4); color: var(--text-dim); font-size: 10px; line-height: 14px; text-align: center; }
+.tl-switcher-caret { flex: none; color: var(--text-dim); font-size: 9px; }
+.tl-dropdown { min-width: 280px; max-width: 380px; }
+.tl-dd-head { padding: 4px 10px 3px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); }
+.tl-dd-list { max-height: 260px; overflow-y: auto; }
+.tl-dd-row { display: flex; align-items: center; gap: 6px; padding: 5px 10px 5px 6px; border-radius: 4px; cursor: default; }
+.tl-dd-row:hover { background: var(--bg4); }
+.tl-dd-row.active .tl-dd-name { color: var(--sel); }
+.tl-dd-check { width: 12px; flex: none; color: var(--sel); font-size: 11px; text-align: center; }
+.tl-dd-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-dd-info { flex: none; color: var(--text-dim); font: 10px ui-monospace, Menlo, monospace; }
+.menu-item.disabled { opacity: 0.4; }
+.menu-item.disabled:hover { background: transparent; color: inherit; }
+.tl-rename { flex: 1; min-width: 0; padding: 1px 5px; font-size: 12px; }
+.tl-bin { border-bottom: 1px solid var(--line); flex-shrink: 0; }
+.tl-bin-head { display: flex; align-items: center; gap: 6px; padding: 3px 4px 3px 8px; font-size: 10px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--text-dim); cursor: pointer; user-select: none; }
+.tl-bin-head:hover { color: var(--text); }
+.tl-bin-head .icon-btn { margin-left: auto; padding: 2px; }
+.tl-bin-caret { width: 9px; font-size: 9px; }
+.tl-bin-count { padding: 0 5px; border-radius: 7px; background: var(--bg3); font-size: 10px; line-height: 14px; letter-spacing: 0; }
+.tl-bin-list { max-height: 168px; overflow-y: auto; padding: 0 6px 6px; }
+.tl-bin-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; margin-top: 2px; border-radius: 5px; border: 1px solid transparent; cursor: default; }
+.tl-bin-row:hover { background: var(--bg3); }
+.tl-bin-row.selected { border-color: var(--sel); background: rgba(242, 184, 75, 0.08); }
+.tl-bin-row.active { box-shadow: inset 3px 0 0 var(--accent); }
+.tl-bin-icon { flex: none; width: 34px; height: 24px; display: flex; align-items: center; justify-content: center; border-radius: 3px; background: var(--bg0); color: var(--accent); }
+.tl-bin-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.tl-bin-name { font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tl-bin-row.active .tl-bin-name { color: var(--text); font-weight: 600; }
+.tl-bin-info { color: var(--text-dim); font: 10px ui-monospace, Menlo, monospace; }
+.tl-bin-badge { flex: none; padding: 0 5px; border-radius: 3px; background: rgba(232, 96, 60, 0.18); color: var(--accent); font-size: 9px; line-height: 14px; text-transform: uppercase; letter-spacing: 0.05em; }

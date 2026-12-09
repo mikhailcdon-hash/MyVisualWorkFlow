@@ -10,6 +10,7 @@ import type { RollPair } from '../model';
 import { mediaUrl } from '../api';
 import { Icon, IconButton } from './ui';
 import { freezeFrame, reverseClip, stabilizeClip } from '../tools';
+import { TimelineSwitcher } from './TimelineSwitcher';
 
 const HEADER_W = 178;
 const RULER_H = 26;
@@ -838,6 +839,8 @@ function TimelineToolbar({ onFit }: { onFit: () => void }) {
   return (
     <div className="tl-toolbar">
       <div className="tl-tools">
+        <TimelineSwitcher />
+        <span className="tl-sep" />
         <IconButton icon="select" title="Selection mode (A) · Alt+drag an edit point between two clips to roll the cut" active={tool === 'select'} onClick={() => set({ tool: 'select' })} />
         <IconButton icon="trim" title="Ripple trim mode (T)" active={tool === 'trim'} onClick={() => set({ tool: 'trim' })} />
         <IconButton icon="blade" title="Blade mode (B)" active={tool === 'blade'} onClick={() => set({ tool: 'blade' })} />

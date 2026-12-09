@@ -267,8 +267,32 @@ const m18 = await page.evaluate(async ([still, wav]) => {
   const q = M.useQueue.getState();
   q.add({ name: 'wav', summary: '', project: M.useStore.getState().project, opts: { outPath: wav, height: 360, codec: 'wav', quality: 'high', rangeStart: 0, rangeEnd: 6, loudness: -16 } });
   await M.runQueue();
-  return { stabilized: after.name, still: stillPath, wav: M.useQueue.getState().jobs.at(-1).status };
+  return { stabilized: after.name, still: stillPath, wav: M.useQueue.getState().jobs.at(-1).status + ':' + (M.useQueue.getState().jobs.at(-1).message || '') };
 }, [path.join(outDir, 'still.png'), path.join(outDir, 'mix.wav')]);
 console.log('m18', JSON.stringify(m18));
+// M19: hue curves (real clicks) and multiple timelines
+await page.evaluate(() => { const s = window.__myvideo.useStore.getState(); const p = s.project; const c = p.clips.find((x) => x.name.startsWith('clipA') && p.tracks.find((t) => t.id === x.trackId).kind === 'video'); s.set({ page: 'color', selection: [c.id], playhead: c.start + 0.5 }); });
+await sleep(500);
+await page.getByRole('button', { name: 'Curves', exact: true }).click();
+await page.getByRole('button', { name: /^Hue vs Sat/ }).first().click();
+await page.evaluate(() => { const s = window.__myvideo.useStore.getState(); const id = s.selection[0]; const flat = [[0, 0.5], [1, 0.5]]; s.updateGrade(id, { hueCurves: { hueHue: flat, hueSat: [[0, 0.5], [0.33, 0.0], [0.66, 0.5], [1, 0.5]], hueLum: flat } }); });
+await sleep(700);
+await shot('14-hue-curves');
+const tl = await page.evaluate(() => {
+  const s = window.__myvideo.useStore.getState();
+  const before = s.project.clips.length;
+  s.newTimeline('Short version');
+  const mid = window.__myvideo.useStore.getState().project.clips.length;
+  const list = (window.__myvideo.useStore.getState().project.timelines || []).map((t) => t.name);
+  const first = window.__myvideo.useStore.getState().project.timelines[0].id;
+  window.__myvideo.useStore.getState().switchTimeline(first);
+  return { before, emptyNew: mid, inactive: list, back: window.__myvideo.useStore.getState().project.clips.length, active: window.__myvideo.useStore.getState().project.activeTimelineName };
+});
+console.log('timelines', JSON.stringify(tl));
+await page.evaluate(() => window.__myvideo.useStore.setState({ page: 'edit' }));
+await page.locator('.tl-switcher').click();
+await sleep(300);
+await shot('15-timelines');
+await page.keyboard.press('Escape');
 console.log('console errors:', errors.length ? errors.slice(0, 10).join('\n') : 'none');
 await app.close();
