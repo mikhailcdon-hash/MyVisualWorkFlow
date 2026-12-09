@@ -7,7 +7,7 @@ import type { Clip, MediaItem, Project, Track } from '../types';
 import { clearRange, clipEnd, defaultGrade, keyframeTimes, shiftKeyframes, formatTC, projectDuration, snapFrame, snapTime } from '../model';
 import { mediaUrl } from '../api';
 import { Icon, IconButton } from './ui';
-import { freezeFrame } from '../tools';
+import { freezeFrame, reverseClip } from '../tools';
 
 const HEADER_W = 178;
 const RULER_H = 26;
@@ -754,6 +754,7 @@ function ClipMenu({ x, y, clipId, onClose }: { x: number; y: number; clipId: str
       {item('Fade In/Out 0.5s', () => s.updateClips(sel, () => ({ fadeIn: 0.5, fadeOut: 0.5 })))}
       <div className="menu-sep" />
       {item('Freeze Frame at Playhead (2s)', () => freezeFrame(clipId, s.playhead))}
+      {c.kind === 'media' && item('Reverse Clip', () => reverseClip(clipId))}
       {item('Speed 50%', () => changeSpeed(sel, 0.5))}
       {item('Speed 100%', () => changeSpeed(sel, 1))}
       {item('Speed 200%', () => changeSpeed(sel, 2))}

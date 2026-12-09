@@ -132,4 +132,35 @@ async function grabFrame(cacheDir, file, t) {
   return out;
 }
 
-module.exports = { grabFrame, probe, thumbnails, waveform, makeProxy, run };
+// Render a reversed copy of [start, start+dur] of a file. Long ranges are
+// reversed in 2 s chunks (the reverse filter keeps every frame in memory) and
+// the chunks are joined back in reverse order.
+async function reverseRange(cacheDir, file, start, dur, hasAudio, onProgress) {
+  const out = path.join(cacheDir, `rev-${cacheKey(file, `${start.toFixed(3)}:${dur.toFixed(3)}`)}.mp4`);
+  if (fs.existsSync(out)) return out;
+  const CH = 2;
+  const n = Math.max(1, Math.ceil(dur / CH - 1e-6));
+  const parts = [];
+  for (let i = 0; i < n; i++) {
+    const ss = start + i * CH, len = Math.min(CH, dur - i * CH);
+    const part = `${out}.${i}.mp4`;
+    await run(ffmpegPath, [
+      '-v', 'error', '-y', '-ss', ss.toFixed(4), '-t', len.toFixed(4), '-i', file,
+      '-map', '0:v:0', ...(hasAudio ? ['-map', '0:a:0'] : []),
+      '-vf', 'reverse', ...(hasAudio ? ['-af', 'areverse', '-c:a', 'aac', '-b:a', '256k', '-ar', '48000'] : []),
+      '-c:v', 'libx264', '-preset', 'fast', '-crf', '14', '-pix_fmt', 'yuv420p', '-g', '15', part,
+    ]);
+    parts.push(part);
+    if (onProgress) onProgress((i + 1) / n);
+  }
+  const list = `${out}.txt`;
+  fs.writeFileSync(list, parts.reverse().map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n'));
+  const tmp = out + '.part.mp4';
+  await run(ffmpegPath, ['-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', list, '-c', 'copy', '-movflags', '+faststart', tmp]);
+  fs.renameSync(tmp, out);
+  for (const p of parts) try { fs.unlinkSync(p); } catch {}
+  try { fs.unlinkSync(list); } catch {}
+  return out;
+}
+
+module.exports = { grabFrame, reverseRange, probe, thumbnails, waveform, makeProxy, run };

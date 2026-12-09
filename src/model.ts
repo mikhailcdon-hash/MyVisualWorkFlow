@@ -288,3 +288,39 @@ export function clipBox(c: Clip, media: MediaItem | undefined, W: number, H: num
   const t = c.transform;
   return { cx: W / 2 + t.x, cy: H / 2 + t.y, w: bw * t.scale, h: bh * t.scale, rot: t.rotation };
 }
+
+/** A short human description of what changed between two project snapshots (for the History panel). */
+export function describeChange(a: Project, b: Project): string {
+  const ac = new Map(a.clips.map((c) => [c.id, c]));
+  const bc = new Map(b.clips.map((c) => [c.id, c]));
+  const added = b.clips.filter((c) => !ac.has(c.id));
+  const removed = a.clips.filter((c) => !bc.has(c.id));
+  const name = (cs: Clip[]) => (cs.length === 1 ? cs[0].name : `${cs.length} clips`);
+  if (added.length && removed.length) return added.length > removed.length ? `Split / insert ${name(added)}` : `Edit ${name(removed)}`;
+  if (added.length) return added.some((c) => c.kind === 'title') ? `Add title` : `Add ${name(added)}`;
+  if (removed.length) return `Delete ${name(removed)}`;
+  const changed = b.clips.filter((c) => ac.get(c.id) !== c);
+  if (changed.length) {
+    const x = ac.get(changed[0].id)!, y = changed[0];
+    const what =
+      JSON.stringify(x.color) !== JSON.stringify(y.color) ? 'Grade' :
+      x.start !== y.start || x.trackId !== y.trackId ? 'Move' :
+      x.duration !== y.duration || x.in !== y.in ? (x.duration === y.duration ? 'Slip' : 'Trim') :
+      x.speed !== y.speed ? 'Speed' :
+      JSON.stringify(x.transitionIn) !== JSON.stringify(y.transitionIn) ? 'Transition' :
+      x.fadeIn !== y.fadeIn || x.fadeOut !== y.fadeOut ? 'Fade' :
+      JSON.stringify(x.keyframes) !== JSON.stringify(y.keyframes) ? 'Keyframe' :
+      JSON.stringify(x.transform) !== JSON.stringify(y.transform) ? 'Transform' :
+      x.volume !== y.volume || x.pan !== y.pan || JSON.stringify(x.audioFx) !== JSON.stringify(y.audioFx) ? 'Audio' :
+      JSON.stringify(x.title) !== JSON.stringify(y.title) ? 'Title' :
+      x.mediaId !== y.mediaId ? (/\(reversed\)$/.test(y.name) !== /\(reversed\)$/.test(x.name) ? 'Reverse' : 'Replace') :
+      'Change';
+    return `${what} ${name(changed)}`;
+  }
+  if (a.tracks !== b.tracks) return a.tracks.length !== b.tracks.length ? (b.tracks.length > a.tracks.length ? 'Add track' : 'Delete track') : 'Track settings';
+  if (a.markers !== b.markers) return 'Markers';
+  if (a.media !== b.media) return 'Media pool';
+  if (a.gallery !== b.gallery) return 'Gallery';
+  if (a.masterVolume !== b.masterVolume) return 'Master volume';
+  return 'Project settings';
+}

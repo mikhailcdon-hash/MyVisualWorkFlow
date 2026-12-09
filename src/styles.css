@@ -437,3 +437,17 @@ input[type='color'] { padding: 0; width: 44px; height: 22px; background: none; }
 .progress.thin { height: 4px; }
 .err-text { color: #ff6b6b; }
 .rq-foot { padding: 8px; display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--line); }
+
+/* M16: media skim */
+.skim-line { position: absolute; top: 0; bottom: 0; width: 1px; background: #ff5a36; pointer-events: none; }
+.media-skim-tc { position: absolute; left: 4px; bottom: 3px; font: 10px ui-monospace, Menlo, monospace; background: rgba(0, 0, 0, 0.7); color: #fff; padding: 1px 4px; border-radius: 2px; pointer-events: none; }
+
+/* M16: history */
+.history-panel { display: flex; flex-direction: column; min-height: 0; flex: 1; }
+.history-list { overflow-y: auto; flex: 1; }
+.history-row { padding: 5px 10px; font-size: 12px; cursor: pointer; border-bottom: 1px solid rgba(255, 255, 255, 0.03); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.history-row:hover { background: var(--bg3); }
+.history-row.current { background: var(--accent2); color: #fff; cursor: default; }
+.history-row.undone { color: #777; font-style: italic; }
+.history-n { display: inline-block; width: 28px; color: #777; font: 10px ui-monospace, Menlo, monospace; }
+.history-row.current .history-n { color: #fff; }

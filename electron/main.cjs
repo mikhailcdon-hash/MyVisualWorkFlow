@@ -199,6 +199,7 @@ function registerIpc() {
   ipcMain.handle('media:probe', (_e, p) => media.probe(p));
   ipcMain.handle('media:thumbnails', (_e, p, duration, count) => media.thumbnails(cacheDir(), p, duration, count));
   ipcMain.handle('media:grabFrame', (_e, p, t) => media.grabFrame(cacheDir(), p, t));
+  ipcMain.handle('media:reverse', (_e, p, start, dur, hasAudio) => media.reverseRange(cacheDir(), p, start, dur, hasAudio));
   ipcMain.handle('media:waveform', (_e, p) => media.waveform(cacheDir(), p));
   ipcMain.handle('media:proxy', (e, id, p, duration) =>
     media.makeProxy(cacheDir(), p, duration, (f) => { if (!e.sender.isDestroyed()) e.sender.send('media:proxy-progress', id, f); }));

@@ -6,6 +6,7 @@ import type { MediaItem, TransitionType, TitleData } from '../types';
 import { formatTC } from '../model';
 import { Icon, IconButton } from './ui';
 import { exportSrt, importSrt } from '../subtitles';
+import HistoryPanel from './HistoryPanel';
 
 export async function importViaDialog() {
   const paths = await api.openMediaDialog();
@@ -13,14 +14,15 @@ export async function importViaDialog() {
 }
 
 export default function LeftPanel() {
-  const [tab, setTab] = useState<'media' | 'effects'>('media');
+  const [tab, setTab] = useState<'media' | 'effects' | 'history'>('media');
   return (
     <div className="panel left-panel">
       <div className="panel-tabs">
         <button className={tab === 'media' ? 'active' : ''} onClick={() => setTab('media')}>Media Pool</button>
         <button className={tab === 'effects' ? 'active' : ''} onClick={() => setTab('effects')}>Effects</button>
+        <button className={tab === 'history' ? 'active' : ''} onClick={() => setTab('history')}>History</button>
       </div>
-      {tab === 'media' ? <MediaPool /> : <EffectsLibrary />}
+      {tab === 'media' ? <MediaPool /> : tab === 'effects' ? <EffectsLibrary /> : <HistoryPanel />}
     </div>
   );
 }
@@ -63,6 +65,9 @@ function MediaPool() {
 function MediaCard({ m, fps, selected, onSelect }: { m: MediaItem; fps: number; selected: boolean; onSelect: (id: string, e: React.MouseEvent) => void }) {
   const icon = m.kind === 'audio' ? 'music' : m.kind === 'image' ? 'image' : 'film';
   const ready = m.status === 'ready' || m.status === 'proxy';
+  const [hover, setHover] = React.useState<number | null>(null); // 0..1 skim position
+  const count = m.thumbCount || 1;
+  const idx = hover == null ? 0 : Math.min(count - 1, Math.floor(hover * count));
   return (
     <div
       className={`media-card ${selected ? 'selected' : ''} ${m.status}`}
@@ -77,8 +82,12 @@ function MediaCard({ m, fps, selected, onSelect }: { m: MediaItem; fps: number; 
       onDoubleClick={() => ready && useStore.getState().openInSource(m.id)}
       title={`${m.path}\n${m.width ? `${m.width}×${m.height} ` : ''}${m.videoCodec || ''} ${m.audioCodec || ''}${m.fps ? ` ${m.fps.toFixed(2)}fps` : ''}`}
     >
-      <div className="media-thumb">
-        {m.thumbs ? <div className="media-thumb-img" style={{ backgroundImage: `url("${mediaUrl(m.thumbs)}")`, backgroundSize: `${(m.thumbCount || 1) * 100}% 100%` }} /> : <Icon name={icon} size={28} />}
+      <div className="media-thumb"
+        onMouseMove={(e) => { if (m.kind !== 'video' || !m.thumbs) return; const r = e.currentTarget.getBoundingClientRect(); setHover(Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))); }}
+        onMouseLeave={() => setHover(null)}>
+        {m.thumbs ? <div className="media-thumb-img" style={{ backgroundImage: `url("${mediaUrl(m.thumbs)}")`, backgroundSize: `${count * 100}% 100%`, backgroundPosition: count > 1 ? `${(idx / (count - 1)) * 100}% 0` : '0 0' }} /> : <Icon name={icon} size={28} />}
+        {hover != null && <div className="skim-line" style={{ left: `${hover * 100}%` }} />}
+        {hover != null && <span className="media-skim-tc">{formatTC(hover * m.duration, fps)}</span>}
         {m.kind !== 'image' && m.duration > 0 && <span className="media-dur">{formatTC(m.duration, fps)}</span>}
         {m.status === 'loading' && <span className="media-badge">Analyzing…</span>}
         {m.status === 'proxy' && <span className="media-badge">Optimizing {Math.round((m.progress || 0) * 100)}%</span>}

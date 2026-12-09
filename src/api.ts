@@ -56,6 +56,7 @@ export interface Bridge {
   decoderClose(id: string): Promise<void>;
   readText(p: string): Promise<string>;
   grabFrame(p: string, t: number): Promise<string>;
+  reverseRange(p: string, start: number, dur: number, hasAudio: boolean): Promise<string>;
   reveal(p: string): Promise<void>;
   confirmClose(): Promise<void>;
   pathForFile(f: File): string;

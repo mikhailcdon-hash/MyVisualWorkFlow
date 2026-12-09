@@ -6,7 +6,7 @@
 //    and the -10 LU relative gate.
 
 /** Loudness of a mean-square power (summed over channels) in LUFS. */
-export const lufs = (power: number) => (power > 0 ? -0.691 + 10 * Math.log10(power) : -Infinity);
+export const lufs = (power: number) => (power > 1e-12 ? -0.691 + 10 * Math.log10(power) : -Infinity);
 
 /** Mean of the last n 100 ms blocks (or of all of them if there are fewer). */
 export function windowPower(blocks: number[], n: number): number {

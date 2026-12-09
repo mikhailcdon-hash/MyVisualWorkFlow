@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('api', {
   thumbnails: invoke('media:thumbnails'),
   waveform: invoke('media:waveform'),
   grabFrame: invoke('media:grabFrame'),
+  reverseRange: invoke('media:reverse'),
   proxy: invoke('media:proxy'),
   exportStart: invoke('export:start'),
   exportFrame: invoke('export:frame'),

@@ -183,6 +183,33 @@ console.log('after freeze:', await page.evaluate(() => {
   const v1 = p.tracks.find((t) => t.name === 'V1').id;
   return p.clips.filter((c) => c.trackId === v1).sort((a, b) => a.start - b.start).map((c) => `${c.name}@${c.start.toFixed(1)}`).join(' | ');
 }));
+// reverse clip (render-in-place), then show the History tab and skim a media thumbnail
+const rev = await page.evaluate(async () => {
+  const M = window.__myvideo;
+  const p = M.useStore.getState().project;
+  const v1 = p.tracks.find((t) => t.name === 'V1').id;
+  const c = p.clips.filter((x) => x.trackId === v1 && x.name === 'clipC.mov')[0];
+  await M.reverseClip(c.id);
+  const q = M.useStore.getState().project;
+  const r = q.clips.find((x) => x.id === c.id);
+  const m = q.media.find((x) => x.id === r.mediaId);
+  return { name: r.name, in: r.in, dur: r.duration, media: m.name, mdur: m.duration, status: m.status };
+});
+console.log('reverse', JSON.stringify(rev));
+await page.evaluate(() => window.__myvideo.useStore.setState({ page: 'edit' }));
+await page.getByRole('button', { name: 'History', exact: true }).click();
+await sleep(300);
+const card = page.locator('.media-card').first();
+await page.getByRole('button', { name: 'Media Pool', exact: true }).click().catch(() => {});
+await page.getByRole('button', { name: 'History', exact: true }).click();
+await shot('12-history');
+await page.getByRole('button', { name: 'Media Pool', exact: true }).click();
+const tb = await page.locator('.media-card .media-thumb').first().boundingBox();
+await page.mouse.move(tb.x + tb.width * 0.7, tb.y + tb.height / 2);
+await sleep(300);
+console.log('skim', await page.locator('.media-skim-tc').first().textContent());
+await shot('13-skim');
+void card;
 // keyframe: fade the title's opacity and zoom
 await page.evaluate(() => {
   const s = window.__myvideo.useStore.getState();

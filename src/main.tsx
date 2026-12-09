@@ -9,8 +9,8 @@ createRoot(document.getElementById('root')!).render(<App />);
 // Handy for debugging from DevTools and for the automated UI test (scripts/e2e.mjs)
 import { useStore } from './store';
 import { exportProject } from './engine/exporter';
-import { freezeFrame } from './tools';
+import { freezeFrame, reverseClip } from './tools';
 import { getEngine } from './engine/preview';
 import { GLRenderer } from './engine/gl';
 import { defaultGrade, defaultTransform } from './model';
-(window as any).__myvideo = { useStore, exportProject, freezeFrame, getEngine, GLRenderer, defaultGrade, defaultTransform, useQueue, runQueue };
+(window as any).__myvideo = { useStore, exportProject, freezeFrame, reverseClip, getEngine, GLRenderer, defaultGrade, defaultTransform, useQueue, runQueue };

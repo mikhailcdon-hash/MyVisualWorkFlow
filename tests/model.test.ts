@@ -125,3 +125,17 @@ describe('loudness', () => {
     expect(windowPower([1, 1, 3, 3], 2)).toBe(3);
   });
 });
+
+import { describeChange } from '../src/model';
+describe('describeChange', () => {
+  it('names common edits', () => {
+    const p = newProject();
+    const c = baseClip({ trackId: p.tracks[0].id, kind: 'media', start: 0, duration: 5, name: 'A' });
+    const p1 = { ...p, clips: [c] };
+    expect(describeChange(p, p1)).toBe('Add A');
+    expect(describeChange(p1, { ...p1, clips: [{ ...c, start: 2 }] })).toBe('Move A');
+    expect(describeChange(p1, { ...p1, clips: [{ ...c, duration: 3 }] })).toBe('Trim A');
+    expect(describeChange(p1, { ...p1, clips: [{ ...c, in: 1 }] })).toBe('Slip A');
+    expect(describeChange(p1, p)).toBe('Delete A');
+  });
+});
