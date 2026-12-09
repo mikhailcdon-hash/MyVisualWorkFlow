@@ -12,8 +12,8 @@ This repository holds two separate desktop apps. Each one lives in its own folde
 Open a terminal, go into the app's folder and follow its README. For the video editor on a Mac:
 
 ```bash
-git clone https://github.com/mikhailcdon-hash/myvideo.git
-cd myvideo/video-editor
+git clone https://github.com/mikhailcdon-hash/MyVisualWorkFlow.git
+cd MyVisualWorkFlow/video-editor
 npm install
 npm start
 ```

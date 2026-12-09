@@ -14,8 +14,8 @@ You need **Node.js 20 or newer** (one-time install).
 2. Open **Terminal** and run:
 
    ```bash
-   git clone https://github.com/mikhailcdon-hash/myvideo.git
-   cd myvideo/video-editor
+   git clone https://github.com/mikhailcdon-hash/MyVisualWorkFlow.git
+   cd MyVisualWorkFlow/video-editor
    npm install
    npm start
    ```
