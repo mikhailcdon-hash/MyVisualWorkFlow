@@ -5,6 +5,7 @@
 // bus with fader/pan/meter -> master). A requestAnimationFrame loop advances the
 // playhead, keeps every element in sync with the timeline and redraws the frame
 // through the WebGL compositor.
+import { LoudnessMeter } from './loudness';
 import { useStore } from '../store';
 import type { Clip, MediaItem, Project } from '../types';
 import { mediaUrl } from '../api';
@@ -25,6 +26,7 @@ export class PreviewEngine {
   private ctx: AudioContext | null = null;
   private master: GainNode | null = null;
   private masterAnalysers: AnalyserNode[] = [];
+  loudness: LoudnessMeter | null = null;
   private buses = new Map<string, TrackBus>();
   private raf = 0;
   private needsDraw = true;
@@ -84,6 +86,7 @@ export class PreviewEngine {
       return a;
     });
     this.master.connect(ctx.destination);
+    try { this.loudness = new LoudnessMeter(ctx, this.master); } catch (e) { console.warn('[MyVideo] no loudness meter', e); }
     return ctx;
   }
 
@@ -220,6 +223,7 @@ export class PreviewEngine {
     }
 
     const scrubMode = !playing || s.shuttle < 0 || Math.abs(s.shuttle) > 4;
+    if (this.loudness) this.loudness.active = playing && !scrubMode;
     if (this.master) this.master.gain.value = p.masterVolume;
 
     // audio

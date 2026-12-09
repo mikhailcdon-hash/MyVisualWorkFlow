@@ -1,8 +1,8 @@
 // Deliver page: render settings, presets and the export progress.
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { useStore } from '../store';
 import { api } from '../api';
-import { exportProject, type ExportProgress } from '../engine/exporter';
+import { useQueue, runQueue, cancelCurrent, type RenderJob } from '../renderQueue';
 import { formatTC, projectDuration } from '../model';
 import Viewer from './Viewer';
 import Timeline from './Timeline';
@@ -28,38 +28,36 @@ export default function DeliverPage() {
   const [quality, setQuality] = useState<'high' | 'medium' | 'low'>('high');
   const [height, setHeight] = useState(p.height);
   const [range, setRange] = useState<'all' | 'inout'>('all');
-  const [progress, setProgress] = useState<ExportProgress | null>(null);
-  const [result, setResult] = useState<{ ok: boolean; text: string; path?: string } | null>(null);
-  const cancelRef = useRef<{ cancelled: boolean } | null>(null);
+  const [loudness, setLoudness] = useState<number | null>(null);
+  const jobs = useQueue((q) => q.jobs);
+  const running = useQueue((q) => q.running);
   const dur = projectDuration(p);
   const hasInOut = inP != null || outP != null;
   const rs = range === 'inout' ? inP ?? 0 : 0;
   const re = range === 'inout' ? outP ?? dur : dur;
   const outW = Math.round((height * p.width) / p.height / 2) * 2;
 
-  const start = async () => {
-    if (dur <= 0) { useStore.getState().toast('The timeline is empty', 'error'); return; }
+  const CODEC_NAMES: Record<Codec, string> = { h264: 'H.264', h264_hw: 'H.264 HW', hevc: 'H.265', hevc_hw: 'H.265 HW', prores: 'ProRes 422 HQ', vp9: 'VP9' };
+
+  /** Ask where to save, then add a job with the current settings. Returns false if the user cancelled. */
+  const addJob = async () => {
+    if (dur <= 0) { useStore.getState().toast('The timeline is empty', 'error'); return false; }
     const ext = CODEC_EXT[codec];
-    const outPath = await api.saveExportDialog(`${p.name.replace(/[^\w\- ]+/g, '') || 'Export'}.${ext}`, ext);
-    if (!outPath) return;
-    useStore.setState({ playing: false });
-    const signal = { cancelled: false };
-    cancelRef.current = signal;
-    setResult(null);
-    setProgress({ frame: 0, total: 1, fps: 0, eta: 0 });
-    const t0 = performance.now();
-    try {
-      await exportProject(p, { outPath, height, codec, quality, rangeStart: rs, rangeEnd: re }, setProgress, signal);
-      const secs = (performance.now() - t0) / 1000;
-      setResult({ ok: true, text: `Done in ${secs.toFixed(1)}s`, path: outPath });
-      useStore.getState().toast('Export finished', 'success');
-    } catch (e: any) {
-      setResult({ ok: false, text: String(e?.message || e) });
-    } finally {
-      setProgress(null);
-      cancelRef.current = null;
-    }
+    const n = useQueue.getState().jobs.length;
+    const base = p.name.replace(/[^\w\- ]+/g, '') || 'Export';
+    const outPath = await api.saveExportDialog(`${base}${n ? `_${n + 1}` : ''}.${ext}`, ext);
+    if (!outPath) return false;
+    useQueue.getState().add({
+      name: outPath.split(/[\\/]/).pop() || outPath,
+      summary: `${CODEC_NAMES[codec]} · ${outW}×${height} · ${quality}${loudness != null ? ` · ${loudness} LUFS` : ''} · ${formatTC(rs, p.fps)}–${formatTC(re, p.fps)}`,
+      opts: { outPath, height, codec, quality, rangeStart: rs, rangeEnd: re, loudness },
+      project: p,
+    });
+    return true;
   };
+  const renderNow = async () => { if (await addJob()) runQueue(); };
+  const current = jobs.find((j) => j.status === 'rendering');
+  const queued = jobs.filter((j) => j.status === 'queued').length;
 
   return (
     <div className="page deliver-page">
@@ -95,29 +93,64 @@ export default function DeliverPage() {
               <Select label="Render" value={range} onChange={setRange} options={[{ value: 'all', label: 'Entire timeline' }, ...(hasInOut ? [{ value: 'inout' as const, label: 'In/Out range' }] : [])]} />
               <div className="dim small">{formatTC(rs, p.fps)} → {formatTC(re, p.fps)} ({(re - rs).toFixed(2)}s) · output {outW}×{height}</div>
             </Section>
+            <Section title="Audio">
+              <Select label="Loudness" value={loudness == null ? 'off' : String(loudness)} onChange={(v: string) => setLoudness(v === 'off' ? null : +v)} options={[
+                { value: 'off', label: 'As mixed (peak limiter only)' },
+                { value: '-14', label: 'Normalize to −14 LUFS (YouTube, Spotify)' },
+                { value: '-16', label: 'Normalize to −16 LUFS (Apple, podcasts)' },
+                { value: '-23', label: 'Normalize to −23 LUFS (EBU R128 broadcast)' },
+              ]} />
+              <div className="dim small">Normalizing evens out the overall loudness so your video plays at the volume each platform expects.</div>
+            </Section>
             <div className="render-box">
-              {!progress ? (
-                <button className="render-btn" onClick={start} disabled={!api.available}>Render</button>
-              ) : (
+              <div className="render-btns">
+                <button className="render-btn" onClick={renderNow} disabled={!api.available || running}>Render</button>
+                <button className="small-btn" onClick={addJob} disabled={!api.available} title="Add a job with these settings and render it later together with others">Add to Render Queue</button>
+              </div>
+              {current?.progress && (
                 <>
-                  <div className="progress"><div className="progress-bar" style={{ width: `${(progress.frame / progress.total) * 100}%` }} /></div>
-                  <div className="small">Frame {progress.frame} / {progress.total} · {progress.fps.toFixed(1)} fps · {Math.ceil(progress.eta)}s left</div>
-                  <button className="small-btn" onClick={() => { if (cancelRef.current) cancelRef.current.cancelled = true; }}>Cancel</button>
+                  <div className="progress"><div className="progress-bar" style={{ width: `${(current.progress.frame / current.progress.total) * 100}%` }} /></div>
+                  <div className="small">{current.name}: frame {current.progress.frame} / {current.progress.total} · {current.progress.fps.toFixed(1)} fps · {Math.ceil(current.progress.eta)}s left</div>
+                  <button className="small-btn" onClick={cancelCurrent}>Cancel</button>
                 </>
-              )}
-              {result && (
-                <div className={`render-result ${result.ok ? 'ok' : 'err'}`}>
-                  {result.text}
-                  {result.path && <button className="small-btn" onClick={() => api.reveal(result.path!)}>Show in Finder</button>}
-                </div>
               )}
               {!api.available && <div className="dim small">Rendering needs the desktop app.</div>}
             </div>
           </div>
         </div>
         <Viewer />
+        <QueuePanel jobs={jobs} running={running} queued={queued} />
       </div>
       <div className="deliver-timeline"><Timeline compact /></div>
+    </div>
+  );
+}
+
+function QueuePanel({ jobs, running, queued }: { jobs: RenderJob[]; running: boolean; queued: number }) {
+  const q = useQueue.getState();
+  return (
+    <div className="panel render-queue">
+      <div className="panel-tabs"><button className="active">Render Queue</button></div>
+      <div className="rq-list">
+        {jobs.length === 0 && <div className="dim small" style={{ padding: 10 }}>No jobs yet. Choose settings and press “Add to Render Queue” to line up several exports.</div>}
+        {jobs.map((j, i) => (
+          <div key={j.id} className={`rq-job ${j.status}`}>
+            <div className="rq-head">
+              <b>Job {i + 1}</b><span className={`rq-status ${j.status}`}>{j.status}</span>
+              {j.status !== 'rendering' && <button className="rq-x" title="Remove job" onClick={() => q.remove(j.id)}>×</button>}
+            </div>
+            <div className="rq-name" title={j.opts.outPath}>{j.name}</div>
+            <div className="dim small">{j.summary}</div>
+            {j.status === 'rendering' && j.progress && <div className="progress thin"><div className="progress-bar" style={{ width: `${(j.progress.frame / j.progress.total) * 100}%` }} /></div>}
+            {j.message && <div className={`small ${j.status === 'failed' ? 'err-text' : 'dim'}`}>{j.message}</div>}
+            {j.status === 'done' && <button className="small-btn" onClick={() => api.reveal(j.opts.outPath)}>Show in Finder</button>}
+          </div>
+        ))}
+      </div>
+      <div className="rq-foot">
+        <button className="render-btn" disabled={running || !queued} onClick={() => runQueue()}>{running ? 'Rendering…' : `Render All (${queued})`}</button>
+        <button className="small-btn" onClick={() => q.clearFinished()} disabled={!jobs.some((j) => j.status !== 'queued' && j.status !== 'rendering')}>Clear finished</button>
+      </div>
     </div>
   );
 }

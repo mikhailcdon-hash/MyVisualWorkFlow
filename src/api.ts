@@ -26,6 +26,7 @@ export interface ExportSettings {
   preset?: string;
   bitrateMbps?: number;
   audioBitrate?: number;
+  loudness?: number | null; // normalize to this integrated loudness (LUFS)
   masterVolume: number;
   audioClips: { file: string; start: number; in: number; duration: number; volume: number; pan: number; fadeIn: number; fadeOut: number; speed: number; volumeKeys?: { t: number; v: number }[]; fx?: { low: number; mid: number; high: number; comp: number; denoise: number } }[];
 }

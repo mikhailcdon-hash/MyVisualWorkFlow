@@ -5,6 +5,7 @@ import { useStore } from '../store';
 import type { Track } from '../types';
 import { fromDb, toDb } from '../model';
 import { getEngine } from '../engine/preview';
+import type { LoudnessMeter } from '../engine/loudness';
 import Viewer from './Viewer';
 import Timeline from './Timeline';
 
@@ -33,6 +34,7 @@ function Mixer() {
           <div className="strip-name">Master</div>
           <Fader value={master} onChange={(v, l) => useStore.getState().updateProjectSettings({ masterVolume: v }, l)} meterKey="master" />
         </div>
+        <LoudnessPanel />
       </div>
     </div>
   );
@@ -141,4 +143,43 @@ function Meter({ k }: { k: string }) {
     return () => cancelAnimationFrame(raf);
   }, [k]);
   return <canvas ref={ref} className="meter" width={14} height={240} />;
+}
+
+const TARGETS = [{ v: -14, label: 'YouTube / Spotify' }, { v: -16, label: 'Apple / podcasts' }, { v: -23, label: 'EBU R128 broadcast' }];
+
+/** Live loudness (LUFS) readout: momentary, short-term and integrated, like a broadcast loudness meter. */
+function LoudnessPanel() {
+  const [r, setR] = React.useState<ReturnType<LoudnessMeter['read']> | null>(null);
+  const [target, setTarget] = React.useState(-14);
+  useEffect(() => {
+    const id = setInterval(() => { const m = getEngine()?.loudness; setR(m ? m.read() : null); }, 200);
+    return () => clearInterval(id);
+  }, []);
+  const f = (x?: number) => (x == null || !Number.isFinite(x) ? '—' : x.toFixed(1));
+  const I = r?.integrated ?? -Infinity;
+  const diff = Number.isFinite(I) ? I - target : null;
+  const pos = (x: number) => Math.max(0, Math.min(1, (x + 40) / 40)); // -40..0 LUFS bar
+  return (
+    <div className="loudness">
+      <div className="strip-name">Loudness</div>
+      <div className="lu-bar">
+        <div className="lu-fill" style={{ height: `${pos(Number.isFinite(r?.shortTerm ?? -Infinity) ? r!.shortTerm : -60) * 100}%` }} />
+        <div className="lu-target" style={{ bottom: `${pos(target) * 100}%` }} title={`Target ${target} LUFS`} />
+        <div className="lu-mom" style={{ bottom: `${pos(Number.isFinite(r?.momentary ?? -Infinity) ? r!.momentary : -60) * 100}%` }} />
+      </div>
+      <div className="lu-read">
+        <div><span>M</span><b>{f(r?.momentary)}</b></div>
+        <div><span>S</span><b>{f(r?.shortTerm)}</b></div>
+        <div><span>I</span><b className={diff == null ? '' : Math.abs(diff) <= 1 ? 'ok' : 'warn'}>{f(I)}</b></div>
+        <div className="dim">LUFS</div>
+      </div>
+      <select value={target} onChange={(e) => setTarget(+e.target.value)} title="Loudness target to compare against">
+        {TARGETS.map((t) => <option key={t.v} value={t.v}>{t.v} {t.label}</option>)}
+      </select>
+      <div className="dim small lu-hint">
+        {diff == null ? 'Play the timeline to measure' : Math.abs(diff) <= 1 ? 'On target' : diff > 0 ? `${diff.toFixed(1)} LU too loud` : `${(-diff).toFixed(1)} LU too quiet`}
+      </div>
+      <button className="small-btn" onClick={() => getEngine()?.loudness?.reset()} title="Clear the integrated measurement">Reset</button>
+    </div>
+  );
 }

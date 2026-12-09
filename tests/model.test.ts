@@ -110,3 +110,18 @@ describe('srt', () => {
     expect(s).toEqual([{ start: 1, end: 2.5, text: 'Hello there' }, { start: 60, end: 61, text: 'Line A\nLine B' }]);
   });
 });
+
+import { integratedLoudness, lufs, windowPower } from '../src/engine/loudness';
+describe('loudness', () => {
+  it('a full-scale 997 Hz-ish sine in both channels reads about -0.7 + 10log10(1) LUFS', () => {
+    // mean square of a unit sine is 0.5 per channel -> summed 1.0 -> -0.691 LUFS
+    expect(lufs(1)).toBeCloseTo(-0.691, 3);
+  });
+  it('gates out silence when integrating', () => {
+    const loud = Array(50).fill(0.01); // -20.69 LUFS
+    const silent = Array(50).fill(1e-12);
+    expect(Math.abs(integratedLoudness([...loud, ...silent]) - lufs(0.01))).toBeLessThan(0.5);
+    expect(integratedLoudness(silent)).toBe(-Infinity);
+    expect(windowPower([1, 1, 3, 3], 2)).toBe(3);
+  });
+});

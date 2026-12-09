@@ -65,6 +65,12 @@ await page.evaluate(() => window.__myvideo.useStore.setState({ playing: false })
 const ph = await page.evaluate(() => window.__myvideo.useStore.getState().playhead);
 console.log('playhead after play', ph.toFixed(2));
 
+// live loudness meter while playing (music + clip audio)
+await page.evaluate(() => window.__myvideo.useStore.setState({ page: 'audio', playhead: 0, playing: true }));
+await sleep(3500);
+const lu = await page.evaluate(() => { const r = window.__myvideo.getEngine().loudness?.read(); window.__myvideo.useStore.setState({ playing: false }); return r; });
+console.log('loudness meter', JSON.stringify(lu));
+await shot('11-loudness');
 for (const pg of ['color', 'audio', 'deliver']) {
   await page.evaluate((x) => window.__myvideo.useStore.setState({ page: x, playhead: 1.5 }), pg);
   await sleep(800);
@@ -200,5 +206,19 @@ const res = await page.evaluate(async (o) => {
   } catch (e) { return 'ERR ' + e.message; }
 }, outFile);
 console.log('export', res, ((Date.now() - t0) / 1000).toFixed(1) + 's');
+// render queue: two short jobs, second one loudness-normalized to -14 LUFS
+const q1 = path.join(outDir, 'queue1.mp4'), q2 = path.join(outDir, 'queue2.mp4');
+const qres = await page.evaluate(async ([a, b]) => {
+  const M = window.__myvideo;
+  const p = M.useStore.getState().project;
+  const q = M.useQueue.getState();
+  q.add({ name: 'q1', summary: '', project: p, opts: { outPath: a, height: 360, codec: 'h264', quality: 'low', rangeStart: 0, rangeEnd: 3 } });
+  q.add({ name: 'q2', summary: '', project: p, opts: { outPath: b, height: 360, codec: 'h264', quality: 'low', rangeStart: 0, rangeEnd: 8, loudness: -14 } });
+  M.useStore.setState({ page: 'deliver' });
+  await M.runQueue();
+  return M.useQueue.getState().jobs.map((j) => j.status + (j.message ? ':' + j.message : ''));
+}, [q1, q2]);
+console.log('render queue', JSON.stringify(qres));
+await shot('10-render-queue');
 console.log('console errors:', errors.length ? errors.slice(0, 10).join('\n') : 'none');
 await app.close();

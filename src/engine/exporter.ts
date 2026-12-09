@@ -16,6 +16,7 @@ export interface ExportOptions {
   bitrateMbps?: number;
   rangeStart: number;
   rangeEnd: number;
+  loudness?: number | null;
 }
 
 export interface ExportProgress { frame: number; total: number; fps: number; eta: number }
@@ -63,7 +64,7 @@ export async function exportProject(p: Project, o: ExportOptions, onProgress: (p
 
   await api.exportStart({
     outPath: o.outPath, width: W, height: H, fps, duration, codec: o.codec, quality: o.quality,
-    bitrateMbps: o.bitrateMbps, masterVolume: p.masterVolume, audioClips,
+    bitrateMbps: o.bitrateMbps, masterVolume: p.masterVolume, audioClips, loudness: o.loudness ?? null,
   });
 
   interface Dec { id: string; openFrame: number; next: number; w: number; h: number; lastFrame: Uint8Array | null; lastUsed: number }

@@ -1,3 +1,4 @@
+import { useQueue, runQueue } from './renderQueue';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
@@ -12,4 +13,4 @@ import { freezeFrame } from './tools';
 import { getEngine } from './engine/preview';
 import { GLRenderer } from './engine/gl';
 import { defaultGrade, defaultTransform } from './model';
-(window as any).__myvideo = { useStore, exportProject, freezeFrame, getEngine, GLRenderer, defaultGrade, defaultTransform };
+(window as any).__myvideo = { useStore, exportProject, freezeFrame, getEngine, GLRenderer, defaultGrade, defaultTransform, useQueue, runQueue };

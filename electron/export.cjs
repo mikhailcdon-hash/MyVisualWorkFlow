@@ -101,7 +101,7 @@ function buildArgs(s) {
   });
   const total = s.duration.toFixed(4);
   if (labels.length) {
-    filters.push(`${labels.join('')}amix=inputs=${labels.length}:normalize=0:dropout_transition=0,volume=${(s.masterVolume ?? 1).toFixed(4)},alimiter=limit=0.98,apad,atrim=0:${total}[aout]`);
+    filters.push(`${labels.join('')}amix=inputs=${labels.length}:normalize=0:dropout_transition=0,volume=${(s.masterVolume ?? 1).toFixed(4)},${s.loudness ? `loudnorm=I=${Number(s.loudness)}:TP=-1.5:LRA=11,aresample=48000` : 'alimiter=limit=0.98'},apad,atrim=0:${total}[aout]`);
   } else {
     filters.push(`anullsrc=r=48000:cl=stereo,atrim=0:${total}[aout]`);
   }
