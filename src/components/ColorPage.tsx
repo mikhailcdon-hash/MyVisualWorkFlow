@@ -29,7 +29,7 @@ export default function ColorPage() {
   return (
     <div className="page color-page">
       <div className="color-top">
-        <Viewer title={clip ? `Grading: ${clip.name}` : 'Select a clip to grade'} />
+        <Viewer windowHandles title={clip ? `Grading: ${clip.name}` : 'Select a clip to grade'} />
         <Scopes />
       </div>
       <ClipStrip selectedId={clip?.id} />

@@ -5,3 +5,4 @@ release/
 .DS_Store
 test-output/
 scripts/dbg.mjs
+scripts/dbg2.mjs

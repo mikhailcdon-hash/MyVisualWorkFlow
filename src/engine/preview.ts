@@ -35,10 +35,20 @@ export class PreviewEngine {
   private listeners = new Set<FrameListener>();
   private unsub: () => void;
   private destroyed = false;
+  private contextLost = false;
   fpsCounter = { frames: 0, last: performance.now(), fps: 0 };
 
   constructor(public canvas: HTMLCanvasElement) {
     this.renderer = new GLRenderer(canvas);
+    // Survive GPU resets (driver updates, sleep/wake, GPU process crashes)
+    canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); console.warn('[MyVideo] WebGL context lost, waiting for restore'); this.contextLost = true; });
+    canvas.addEventListener('webglcontextrestored', () => {
+      console.warn('[MyVideo] WebGL context restored');
+      this.renderer = new GLRenderer(canvas);
+      for (const v of this.videos.values()) v.uploaded = false;
+      this.contextLost = false;
+      this.needsDraw = true;
+    });
     this.unsub = useStore.subscribe((s, prev) => {
       if (s.project !== prev.project || s.playhead !== prev.playhead || s.previewScale !== prev.previewScale) this.needsDraw = true;
     });
@@ -284,7 +294,7 @@ export class PreviewEngine {
     }
     for (const id of [...this.voices.keys()]) if (!near.has(id)) this.dropVoice(id);
 
-    if (!this.needsDraw && !playing) return;
+    if ((!this.needsDraw && !playing) || this.contextLost) return;
     this.needsDraw = false;
     this.draw(p, visual, s.previewScale);
   }

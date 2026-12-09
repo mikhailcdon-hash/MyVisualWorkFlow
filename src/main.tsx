@@ -9,6 +9,7 @@ createRoot(document.getElementById('root')!).render(<App />);
 import { useStore } from './store';
 import { exportProject } from './engine/exporter';
 import { freezeFrame } from './tools';
+import { getEngine } from './engine/preview';
 import { GLRenderer } from './engine/gl';
 import { defaultGrade, defaultTransform } from './model';
-(window as any).__myvideo = { useStore, exportProject, freezeFrame, GLRenderer, defaultGrade, defaultTransform };
+(window as any).__myvideo = { useStore, exportProject, freezeFrame, getEngine, GLRenderer, defaultGrade, defaultTransform };

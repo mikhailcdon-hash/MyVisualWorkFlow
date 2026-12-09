@@ -13,7 +13,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const app = await electron.launch({ args: ['--no-sandbox', '.'], cwd: process.cwd(), env: { ...process.env, MYVIDEO_TEST: '1' } });
 const page = await app.firstWindow();
 const errors = [];
-page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+page.on('console', (m) => { if (m.type() === 'error' || m.text().includes('[MyVideo]')) errors.push(m.text()); });
 page.on('pageerror', (e) => errors.push(String(e)));
 await page.setViewportSize?.({ width: 1600, height: 980 });
 await page.waitForFunction(() => !!window.__myvideo);
@@ -70,6 +70,19 @@ for (const pg of ['color', 'audio', 'deliver']) {
   await sleep(800);
   await shot('03-' + pg);
 }
+
+// power window with on-viewer handles
+await page.evaluate(() => {
+  const s = window.__myvideo.useStore.getState();
+  const a = s.project.clips.filter((c) => c.name === 'clipA.mp4' && s.project.tracks.find((t) => t.id === c.trackId).kind === 'video').sort((x, y) => x.start - y.start)[0];
+  s.updateGrade(a.id, { exposure: 1.2, window: { enabled: true, shape: 'circle', cx: 0.4, cy: 0.5, w: 0.5, h: 0.6, angle: 15, soft: 0.4, invert: false } });
+  s.set({ page: 'color', selection: [a.id], playhead: 1 });
+});
+await sleep(900);
+await shot('06-window');
+await page.evaluate(() => window.__myvideo.useStore.getState().set({ page: 'edit' }));
+await sleep(500);
+await shot('07-edit-handles');
 
 // undo/redo sanity
 const undoOk = await page.evaluate(() => {

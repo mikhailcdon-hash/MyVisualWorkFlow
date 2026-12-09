@@ -267,3 +267,24 @@ export function keyframeTimes(c: Clip): number[] {
   for (const kfs of Object.values(c.keyframes || {})) for (const k of kfs || []) set.add(+(c.start + k.t).toFixed(5));
   return [...set].sort((a, b) => a - b);
 }
+
+/** Set a (possibly keyframed) property at timeline time t: updates the keyframe if animated, else the base value. */
+export function setPropAt(c: Clip, prop: KeyProp, t: number, v: number, fps: number): Clip {
+  if (c.keyframes?.[prop]?.length) {
+    const lt = Math.min(c.duration, Math.max(0, snapFrame(t - c.start, fps)));
+    return setKeyframe(c, prop, lt, v);
+  }
+  return prop === 'volume' ? { ...c, volume: v } : { ...c, transform: { ...c.transform, [prop]: v } };
+}
+
+/** On-screen box of a visual clip in project pixels (center, scaled size, rotation). */
+export function clipBox(c: Clip, media: MediaItem | undefined, W: number, H: number) {
+  let bw = W, bh = H;
+  if (c.kind === 'media' && media && media.width && media.height) {
+    const fit = Math.min(W / media.width, H / media.height);
+    bw = media.width * fit;
+    bh = media.height * fit;
+  }
+  const t = c.transform;
+  return { cx: W / 2 + t.x, cy: H / 2 + t.y, w: bw * t.scale, h: bh * t.scale, rot: t.rotation };
+}

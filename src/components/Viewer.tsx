@@ -6,6 +6,8 @@ import { getEngine } from '../engine/preview';
 import { formatTC, projectDuration } from '../model';
 import { Icon, IconButton } from './ui';
 import SourceViewer from './SourceViewer';
+import TransformOverlay from './TransformOverlay';
+import WindowOverlay from './WindowOverlay';
 
 export function stepFrames(n: number) {
   const s = useStore.getState();
@@ -27,7 +29,7 @@ export function jumpEdit(dir: 1 | -1) {
   if (target != null) useStore.setState({ playhead: target, playing: false });
 }
 
-export default function Viewer({ showTransport = true, title, allowSource = false }: { showTransport?: boolean; title?: string; allowSource?: boolean }) {
+export default function Viewer({ showTransport = true, title, allowSource = false, windowHandles = false }: { showTransport?: boolean; title?: string; allowSource?: boolean; windowHandles?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const p = useStore((s) => s.project);
@@ -35,6 +37,7 @@ export default function Viewer({ showTransport = true, title, allowSource = fals
   const loop = useStore((s) => s.loop);
   const previewScale = useStore((s) => s.previewScale);
   const [guides, setGuides] = useState(false);
+  const [showHandles, setShowHandles] = useState(true);
   const [size, setSize] = useState({ w: 640, h: 360 });
   const mode = useStore((s) => (allowSource ? s.viewerMode : 'timeline'));
   const srcMedia = useStore((s) => s.project.media.find((m) => m.id === s.sourceMediaId));
@@ -79,6 +82,7 @@ export default function Viewer({ showTransport = true, title, allowSource = fals
             <option value={0.5}>Half res</option>
             <option value={0.25}>Quarter res</option>
           </select>
+          {allowSource && <IconButton icon="fit" title="On-screen transform handles" active={showHandles} onClick={() => setShowHandles(!showHandles)} />}
           <IconButton icon="grid" title="Safe area guides" active={guides} onClick={() => setGuides(!guides)} />
         </div>
       </div>
@@ -87,6 +91,8 @@ export default function Viewer({ showTransport = true, title, allowSource = fals
           <SourceViewer width={size.w} height={size.h} />
         ) : (
           <div className="viewer-canvas" ref={host} style={{ width: size.w, height: size.h }}>
+            {allowSource && showHandles && <TransformOverlay width={size.w} height={size.h} />}
+            {windowHandles && <WindowOverlay width={size.w} height={size.h} />}
             {guides && <div className="safe-guides"><div className="safe-action" /><div className="safe-title" /><div className="thirds" /></div>}
           </div>
         )}

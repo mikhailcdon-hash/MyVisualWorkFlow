@@ -369,3 +369,14 @@ input[type='color'] { padding: 0; width: 44px; height: 22px; background: none; }
 .hue-sel { position: absolute; top: -3px; bottom: -3px; border: 2px solid #fff; border-radius: 4px; box-shadow: 0 0 0 1px #000; }
 
 .tl-empty { position: absolute; left: 0; right: 0; top: 70px; text-align: center; color: var(--text-dim); pointer-events: none; z-index: 1; }
+
+.xf-overlay { position: absolute; inset: 0; overflow: visible; z-index: 5; pointer-events: none; }
+.xf-overlay * { pointer-events: auto; }
+.xf-box { fill: transparent; stroke: #f2b84b; stroke-width: 1.5; cursor: move; stroke-dasharray: 5 3; }
+.xf-line { stroke: #f2b84b; stroke-width: 1.5; pointer-events: none; }
+.xf-handle { fill: #fff; stroke: #000; cursor: nwse-resize; }
+.xf-rot { fill: #f2b84b; stroke: #000; cursor: grab; }
+
+.win-shape { fill: none; stroke: #fff; stroke-width: 1.5; pointer-events: none; }
+.win-soft { fill: none; stroke: rgba(255,255,255,0.4); stroke-dasharray: 4 4; pointer-events: none; }
+.win-center { fill: rgba(242,184,75,0.85); stroke: #000; cursor: move; }
