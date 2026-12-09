@@ -51,24 +51,29 @@ function videoCodecArgs(s) {
   }
 }
 
+const AUDIO_ONLY = { wav: ['-c:a', 'pcm_s24le'], m4a: ['-c:a', 'aac', '-b:a', '320k'], mp3: ['-c:a', 'libmp3lame', '-b:a', '320k'] };
+const isAudioOnly = (s) => Object.prototype.hasOwnProperty.call(AUDIO_ONLY, s.codec);
+
 function audioCodecArgs(s) {
+  if (isAudioOnly(s)) return AUDIO_ONLY[s.codec];
   if (s.codec === 'prores') return ['-c:a', 'pcm_s16le'];
   if (s.codec === 'vp9') return ['-c:a', 'libopus', '-b:a', '192k'];
   return ['-c:a', 'aac', '-b:a', `${s.audioBitrate || 320}k`];
 }
 
 function buildArgs(s) {
-  const args = ['-y', '-v', 'error', '-stats',
-    '-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${s.width}x${s.height}`, '-r', String(s.fps), '-i', 'pipe:0'];
+  const audioOnly = isAudioOnly(s);
+  const args = ['-y', '-v', 'error', '-stats'];
+  if (!audioOnly) args.push('-f', 'rawvideo', '-pix_fmt', 'rgba', '-s', `${s.width}x${s.height}`, '-r', String(s.fps), '-i', 'pipe:0');
   const files = [];
   const clips = s.audioClips || [];
   for (const c of clips) if (!files.includes(c.file)) files.push(c.file);
   for (const f of files) args.push('-i', f);
 
-  const filters = [`[0:v]vflip,format=${s.codec === 'prores' ? 'yuv422p10le' : 'yuv420p'}[vout]`];
+  const filters = audioOnly ? [] : [`[0:v]vflip,format=${s.codec === 'prores' ? 'yuv422p10le' : 'yuv420p'}[vout]`];
   const labels = [];
   clips.forEach((c, i) => {
-    const idx = files.indexOf(c.file) + 1;
+    const idx = files.indexOf(c.file) + (audioOnly ? 0 : 1);
     const speed = c.speed || 1;
     const srcEnd = c.in + c.duration * speed;
     const chain = [
@@ -104,6 +109,10 @@ function buildArgs(s) {
     filters.push(`${labels.join('')}amix=inputs=${labels.length}:normalize=0:dropout_transition=0,volume=${(s.masterVolume ?? 1).toFixed(4)},${s.loudness ? `loudnorm=I=${Number(s.loudness)}:TP=-1.5:LRA=11,aresample=48000` : 'alimiter=limit=0.98'},apad,atrim=0:${total}[aout]`);
   } else {
     filters.push(`anullsrc=r=48000:cl=stereo,atrim=0:${total}[aout]`);
+  }
+  if (audioOnly) {
+    args.push('-filter_complex', filters.join(';'), '-map', '[aout]', ...audioCodecArgs(s), '-ar', '48000', '-t', total, s.outPath);
+    return args;
   }
   args.push('-filter_complex', filters.join(';'), '-map', '[vout]', '-map', '[aout]');
   args.push(...videoCodecArgs(s), ...audioCodecArgs(s), '-r', String(s.fps), '-t', total, s.outPath);
@@ -152,4 +161,4 @@ function cancel() {
   job = null;
 }
 
-module.exports = { start, frame, finish, cancel, buildArgs };
+module.exports = { start, frame, finish, cancel, buildArgs, isAudioOnly };

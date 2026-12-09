@@ -8,7 +8,8 @@ import Viewer from './Viewer';
 import Timeline from './Timeline';
 import { Section, Select } from './ui';
 
-type Codec = 'h264' | 'h264_hw' | 'hevc' | 'hevc_hw' | 'prores' | 'vp9';
+type Codec = 'h264' | 'h264_hw' | 'hevc' | 'hevc_hw' | 'prores' | 'vp9' | 'wav' | 'm4a' | 'mp3';
+const isAudio = (c: Codec) => c === 'wav' || c === 'm4a' || c === 'mp3';
 
 const PRESETS: { name: string; desc: string; codec: Codec; quality: 'high' | 'medium' | 'low'; height?: number }[] = [
   { name: 'YouTube 1080p', desc: 'H.264, high quality', codec: 'h264', quality: 'high', height: 1080 },
@@ -17,9 +18,11 @@ const PRESETS: { name: string; desc: string; codec: Codec; quality: 'high' | 'me
   { name: 'Fast (Apple hardware)', desc: 'H.264 VideoToolbox, very quick', codec: 'h264_hw', quality: 'high' },
   { name: 'ProRes 422 HQ master', desc: 'Edit-friendly master file (.mov)', codec: 'prores', quality: 'high' },
   { name: 'Web (WebM VP9)', desc: 'Open format for websites', codec: 'vp9', quality: 'medium' },
+  { name: 'Audio only (WAV)', desc: '48 kHz 24-bit, for music or VO mixes', codec: 'wav', quality: 'high' },
+  { name: 'Audio only (MP3)', desc: '320 kbps, small and universal', codec: 'mp3', quality: 'high' },
 ];
 
-const CODEC_EXT: Record<Codec, string> = { h264: 'mp4', h264_hw: 'mp4', hevc: 'mp4', hevc_hw: 'mp4', prores: 'mov', vp9: 'webm' };
+const CODEC_EXT: Record<Codec, string> = { h264: 'mp4', h264_hw: 'mp4', hevc: 'mp4', hevc_hw: 'mp4', prores: 'mov', vp9: 'webm', wav: 'wav', m4a: 'm4a', mp3: 'mp3' };
 
 export default function DeliverPage() {
   const p = useStore((s) => s.project);
@@ -37,7 +40,7 @@ export default function DeliverPage() {
   const re = range === 'inout' ? outP ?? dur : dur;
   const outW = Math.round((height * p.width) / p.height / 2) * 2;
 
-  const CODEC_NAMES: Record<Codec, string> = { h264: 'H.264', h264_hw: 'H.264 HW', hevc: 'H.265', hevc_hw: 'H.265 HW', prores: 'ProRes 422 HQ', vp9: 'VP9' };
+  const CODEC_NAMES: Record<Codec, string> = { h264: 'H.264', h264_hw: 'H.264 HW', hevc: 'H.265', hevc_hw: 'H.265 HW', prores: 'ProRes 422 HQ', vp9: 'VP9', wav: 'WAV audio', m4a: 'AAC audio', mp3: 'MP3 audio' };
 
   /** Ask where to save, then add a job with the current settings. Returns false if the user cancelled. */
   const addJob = async () => {
@@ -49,7 +52,7 @@ export default function DeliverPage() {
     if (!outPath) return false;
     useQueue.getState().add({
       name: outPath.split(/[\\/]/).pop() || outPath,
-      summary: `${CODEC_NAMES[codec]} · ${outW}×${height} · ${quality}${loudness != null ? ` · ${loudness} LUFS` : ''} · ${formatTC(rs, p.fps)}–${formatTC(re, p.fps)}`,
+      summary: `${CODEC_NAMES[codec]}${isAudio(codec) ? '' : ` · ${outW}×${height} · ${quality}`}${loudness != null ? ` · ${loudness} LUFS` : ''} · ${formatTC(rs, p.fps)}–${formatTC(re, p.fps)}`,
       opts: { outPath, height, codec, quality, rangeStart: rs, rangeEnd: re, loudness },
       project: p,
     });
@@ -83,11 +86,14 @@ export default function DeliverPage() {
                 { value: 'hevc_hw', label: 'H.265 hardware (Apple VideoToolbox)' },
                 { value: 'prores', label: 'Apple ProRes 422 HQ (MOV)' },
                 { value: 'vp9', label: 'VP9 (WebM)' },
+                { value: 'wav', label: 'Audio only: WAV 24-bit' },
+                { value: 'm4a', label: 'Audio only: AAC (.m4a)' },
+                { value: 'mp3', label: 'Audio only: MP3 320 kbps' },
               ]} />
               <Select label="Quality" value={quality} onChange={setQuality} options={[{ value: 'high', label: 'High' }, { value: 'medium', label: 'Medium' }, { value: 'low', label: 'Small file' }]} />
               <Select label="Resolution" value={height} onChange={setHeight}
                 options={[...new Set([p.height, 2160, 1440, 1080, 720, 480])].sort((a, b) => b - a).map((h) => ({ value: h, label: `${Math.round((h * p.width) / p.height / 2) * 2}×${h}${h === p.height ? ' (timeline)' : ''}` }))} />
-              <div className="dim small">Frame rate: {p.fps} fps (timeline). Audio: 48 kHz stereo{codec === 'prores' ? ' PCM' : codec === 'vp9' ? ' Opus' : ' AAC 320 kbps'}.</div>
+              <div className="dim small">Frame rate: {p.fps} fps (timeline). Audio: 48 kHz stereo{codec === 'prores' ? ' PCM' : codec === 'vp9' ? ' Opus' : codec === 'wav' ? ' 24-bit PCM (no video)' : codec === 'mp3' ? ' MP3 (no video)' : ' AAC 320 kbps'}.</div>
             </Section>
             <Section title="Range">
               <Select label="Render" value={range} onChange={setRange} options={[{ value: 'all', label: 'Entire timeline' }, ...(hasInOut ? [{ value: 'inout' as const, label: 'In/Out range' }] : [])]} />

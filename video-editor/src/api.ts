@@ -21,7 +21,7 @@ export interface ExportSettings {
   height: number;
   fps: number;
   duration: number;
-  codec: 'h264' | 'h264_hw' | 'hevc' | 'hevc_hw' | 'prores' | 'vp9';
+  codec: 'h264' | 'h264_hw' | 'hevc' | 'hevc_hw' | 'prores' | 'vp9' | 'wav' | 'm4a' | 'mp3';
   quality: 'high' | 'medium' | 'low';
   preset?: string;
   bitrateMbps?: number;
@@ -73,7 +73,9 @@ export interface Bridge {
   decoderClose(id: string): Promise<void>;
   readText(p: string): Promise<string>;
   grabFrame(p: string, t: number): Promise<string>;
+  writeBytes(p: string, data: Uint8Array): Promise<boolean>;
   reverseRange(p: string, start: number, dur: number, hasAudio: boolean): Promise<string>;
+  stabilizeRange(p: string, start: number, dur: number, hasAudio: boolean, strength: number): Promise<string>;
   reveal(p: string): Promise<void>;
   confirmClose(): Promise<void>;
   pathForFile(f: File): string;

@@ -8,6 +8,7 @@ import { Icon, IconButton } from './ui';
 import SourceViewer from './SourceViewer';
 import TransformOverlay from './TransformOverlay';
 import WindowOverlay from './WindowOverlay';
+import { exportStill } from '../tools';
 
 export function stepFrames(n: number) {
   const s = useStore.getState();
@@ -85,6 +86,7 @@ export default function Viewer({ showTransport = true, title, allowSource = fals
           </select>
           {allowSource && <IconButton icon="fit" title="On-screen transform handles" active={showHandles} onClick={() => setShowHandles(!showHandles)} />}
           {windowHandles && <button className={`small-btn ${split != null ? 'active' : ''}`} title="Before / after split: left of the line is ungraded (drag the line to move it)" onClick={() => useStore.setState({ compareSplit: split == null ? 0.5 : null })}>Split</button>}
+          {mode === 'timeline' && <button className="small-btn" title="Export the current frame as a PNG image (full resolution)" onClick={() => exportStill()}>Export still</button>}
           <IconButton icon="grid" title="Safe area guides" active={guides} onClick={() => setGuides(!guides)} />
         </div>
       </div>

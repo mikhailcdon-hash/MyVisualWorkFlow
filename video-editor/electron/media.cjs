@@ -11,9 +11,9 @@ const PLAYABLE_VIDEO = new Set(['h264', 'hevc', 'vp8', 'vp9', 'av1', 'mjpeg', 'p
 const PLAYABLE_AUDIO = new Set(['aac', 'mp3', 'opus', 'vorbis', 'flac', 'pcm_s16le', 'pcm_s24le', 'pcm_f32le', 'pcm_s16be', 'pcm_s24be', 'alac']);
 const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp']);
 
-function run(bin, args, { onStderr } = {}) {
+function run(bin, args, { onStderr, cwd } = {}) {
   return new Promise((resolve, reject) => {
-    const p = spawn(bin, args, { windowsHide: true });
+    const p = spawn(bin, args, { windowsHide: true, cwd });
     const out = [];
     let err = '';
     p.stdout.on('data', (d) => out.push(d));
@@ -163,4 +163,26 @@ async function reverseRange(cacheDir, file, start, dur, hasAudio, onProgress) {
   return out;
 }
 
-module.exports = { grabFrame, reverseRange, probe, thumbnails, waveform, makeProxy, run };
+// Stabilize [start, start+dur] of a file with vid.stab (two passes: analyse the
+// camera shake, then smooth it out and zoom slightly to hide the moving edges).
+async function stabilizeRange(cacheDir, file, start, dur, hasAudio, strength) {
+  const smooth = Math.round(5 + 25 * Math.max(0, Math.min(1, strength ?? 0.5)));
+  const out = path.join(cacheDir, `stab-${cacheKey(file, `${start.toFixed(3)}:${dur.toFixed(3)}:${smooth}`)}.mp4`);
+  if (fs.existsSync(out)) return out;
+  const trf = out + '.trf';
+  // vid.stab writes the analysis file relative to the working directory, so run inside the cache dir
+  const trfName = path.basename(trf);
+  const opts = { cwd: cacheDir };
+  await run(ffmpegPath, ['-v', 'error', '-y', '-ss', start.toFixed(4), '-t', dur.toFixed(4), '-i', file,
+    '-vf', `vidstabdetect=shakiness=6:accuracy=12:result=${trfName}`, '-f', 'null', '-'], opts);
+  const tmp = out + '.part.mp4';
+  await run(ffmpegPath, ['-v', 'error', '-y', '-ss', start.toFixed(4), '-t', dur.toFixed(4), '-i', file,
+    '-map', '0:v:0', ...(hasAudio ? ['-map', '0:a:0', '-c:a', 'aac', '-b:a', '256k', '-ar', '48000'] : []),
+    '-vf', `vidstabtransform=input=${trfName}:smoothing=${smooth}:optzoom=1:interpol=bicubic,unsharp=5:5:0.6:3:3:0.3`,
+    '-c:v', 'libx264', '-preset', 'fast', '-crf', '14', '-pix_fmt', 'yuv420p', '-g', '15', '-movflags', '+faststart', tmp], opts);
+  fs.renameSync(tmp, out);
+  try { fs.unlinkSync(trf); } catch {}
+  return out;
+}
+
+module.exports = { grabFrame, reverseRange, stabilizeRange, probe, thumbnails, waveform, makeProxy, run };

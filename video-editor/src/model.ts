@@ -313,7 +313,7 @@ export function describeChange(a: Project, b: Project): string {
       JSON.stringify(x.transform) !== JSON.stringify(y.transform) ? 'Transform' :
       x.volume !== y.volume || x.pan !== y.pan || JSON.stringify(x.audioFx) !== JSON.stringify(y.audioFx) ? 'Audio' :
       JSON.stringify(x.title) !== JSON.stringify(y.title) ? 'Title' :
-      x.mediaId !== y.mediaId ? (/\(reversed\)$/.test(y.name) !== /\(reversed\)$/.test(x.name) ? 'Reverse' : 'Replace') :
+      x.mediaId !== y.mediaId ? (/\(reversed\)$/.test(y.name) !== /\(reversed\)$/.test(x.name) ? 'Reverse' : /\(stabilized\)$/.test(y.name) && !/\(stabilized\)$/.test(x.name) ? 'Stabilize' : 'Replace') :
       'Change';
     return `${what} ${name(changed)}`;
   }

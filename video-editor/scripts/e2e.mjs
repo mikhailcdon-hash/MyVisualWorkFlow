@@ -253,5 +253,22 @@ const qres = await page.evaluate(async ([a, b]) => {
 }, [q1, q2]);
 console.log('render queue', JSON.stringify(qres));
 await shot('10-render-queue');
+// M18: stabilize, export still, audio-only export through the queue
+const m18 = await page.evaluate(async ([still, wav]) => {
+  const M = window.__myvideo;
+  const s = M.useStore.getState();
+  const p = s.project;
+  const v1 = p.tracks.find((t) => t.name === 'V1').id;
+  const c = p.clips.filter((x) => x.trackId === v1 && x.name.startsWith('clipB')).sort((a, b) => a.start - b.start)[0];
+  await M.stabilizeClip(c.id);
+  const after = M.useStore.getState().project.clips.find((x) => x.id === c.id);
+  M.useStore.setState({ page: 'edit', playhead: 1.5 });
+  const stillPath = await M.exportStill(still);
+  const q = M.useQueue.getState();
+  q.add({ name: 'wav', summary: '', project: M.useStore.getState().project, opts: { outPath: wav, height: 360, codec: 'wav', quality: 'high', rangeStart: 0, rangeEnd: 6, loudness: -16 } });
+  await M.runQueue();
+  return { stabilized: after.name, still: stillPath, wav: M.useQueue.getState().jobs.at(-1).status };
+}, [path.join(outDir, 'still.png'), path.join(outDir, 'mix.wav')]);
+console.log('m18', JSON.stringify(m18));
 console.log('console errors:', errors.length ? errors.slice(0, 10).join('\n') : 'none');
 await app.close();

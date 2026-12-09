@@ -67,6 +67,12 @@ export async function exportProject(p: Project, o: ExportOptions, onProgress: (p
     bitrateMbps: o.bitrateMbps, masterVolume: p.masterVolume, audioClips, loudness: o.loudness ?? null,
   });
 
+  // audio-only formats: no frames to render, ffmpeg just mixes the audio
+  if (o.codec === 'wav' || o.codec === 'm4a' || o.codec === 'mp3') {
+    onProgress({ frame: 0, total: 1, fps: 0, eta: 0 });
+    try { return await api.exportFinish(); } catch (e) { await api.exportCancel(); throw e; } finally { r.gl.getExtension('WEBGL_lose_context')?.loseContext(); }
+  }
+
   interface Dec { id: string; openFrame: number; next: number; w: number; h: number; lastFrame: Uint8Array | null; lastUsed: number }
   const decs = new Map<string, Dec>();
   let started = performance.now();
@@ -121,5 +127,42 @@ export async function exportProject(p: Project, o: ExportOptions, onProgress: (p
   } finally {
     const lose = r.gl.getExtension('WEBGL_lose_context');
     lose?.loseContext();
+  }
+}
+
+/** Render one program frame at full project resolution with frame-accurate
+ *  ffmpeg decoding (same path as export) and return it as a PNG blob. */
+export async function renderStill(p: Project, t: number): Promise<Blob> {
+  await Promise.all(p.media.filter((m) => m.kind === 'image').map((m) => new Promise<void>((res) => {
+    const img = imageFor(m, () => res());
+    if (img.complete && img.naturalWidth) res();
+    setTimeout(res, 5000);
+  })));
+  const canvas = document.createElement('canvas');
+  const r = new GLRenderer(canvas);
+  r.resize(p.width, p.height, 1);
+  const opened: string[] = [];
+  try {
+    const layers: Layer[] = [];
+    for (const it of evaluateVisual(p, t)) {
+      const m = it.clip.mediaId ? p.media.find((x) => x.id === it.clip.mediaId) : undefined;
+      const st = staticLayer(it, p, m, () => {});
+      if (st === null) continue;
+      if (st) { layers.push(st); continue; }
+      if (!m || m.kind !== 'video') continue;
+      const id = 'still:' + it.clip.id;
+      const w = even(m.width), h = even(m.height);
+      await api.decoderOpen(id, m.path, it.srcTime, it.clip.speed, p.fps, w, h, 2);
+      opened.push(id);
+      const fr = await api.decoderRead(id);
+      if (!fr) continue;
+      const data = fr instanceof Uint8Array ? fr : new Uint8Array(fr as ArrayBuffer);
+      layers.push({ ...baseLayer(it), key: id, source: { kind: 'pixels', data, w, h }, dirty: true });
+    }
+    r.render(layers);
+    return await new Promise<Blob>((res, rej) => canvas.toBlob((b) => (b ? res(b) : rej(new Error('could not encode PNG'))), 'image/png'));
+  } finally {
+    for (const id of opened) api.decoderClose(id);
+    r.gl.getExtension('WEBGL_lose_context')?.loseContext();
   }
 }

@@ -193,6 +193,12 @@ function registerIpc() {
     fs.writeFileSync(r.filePath, text);
     return r.filePath;
   });
+  ipcMain.handle('fs:writeBytes', async (_e, p, data) => {
+    // only image files, written where the user picked in a save dialog
+    if (!/\.(png|jpe?g)$/i.test(String(p))) throw new Error('Only image files can be written');
+    fs.writeFileSync(p, Buffer.from(data));
+    return true;
+  });
   ipcMain.handle('dialog:saveExport', async (_e, suggested, ext) => {
     const r = await dialog.showSaveDialog(win, { title: 'Export', defaultPath: path.join(app.getPath('videos'), suggested), filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
     return r.canceled ? null : r.filePath;
@@ -237,6 +243,7 @@ function registerIpc() {
   ipcMain.handle('media:probe', (_e, p) => media.probe(p));
   ipcMain.handle('media:thumbnails', (_e, p, duration, count) => media.thumbnails(cacheDir(), p, duration, count));
   ipcMain.handle('media:grabFrame', (_e, p, t) => media.grabFrame(cacheDir(), p, t));
+  ipcMain.handle('media:stabilize', (_e, p, start, dur, hasAudio, strength) => media.stabilizeRange(cacheDir(), p, start, dur, hasAudio, strength));
   ipcMain.handle('media:reverse', (_e, p, start, dur, hasAudio) => media.reverseRange(cacheDir(), p, start, dur, hasAudio));
   ipcMain.handle('media:waveform', (_e, p) => media.waveform(cacheDir(), p));
   ipcMain.handle('media:proxy', (e, id, p, duration) =>
