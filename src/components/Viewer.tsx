@@ -41,6 +41,7 @@ export default function Viewer({ showTransport = true, title, allowSource = fals
   const [size, setSize] = useState({ w: 640, h: 360 });
   const mode = useStore((s) => (allowSource ? s.viewerMode : 'timeline'));
   const srcMedia = useStore((s) => s.project.media.find((m) => m.id === s.sourceMediaId));
+  const split = useStore((s) => s.compareSplit);
 
   useLayoutEffect(() => {
     const engine = getEngine();
@@ -83,6 +84,7 @@ export default function Viewer({ showTransport = true, title, allowSource = fals
             <option value={0.25}>Quarter res</option>
           </select>
           {allowSource && <IconButton icon="fit" title="On-screen transform handles" active={showHandles} onClick={() => setShowHandles(!showHandles)} />}
+          {windowHandles && <button className={`small-btn ${split != null ? 'active' : ''}`} title="Before / after split: left of the line is ungraded (drag the line to move it)" onClick={() => useStore.setState({ compareSplit: split == null ? 0.5 : null })}>Split</button>}
           <IconButton icon="grid" title="Safe area guides" active={guides} onClick={() => setGuides(!guides)} />
         </div>
       </div>
@@ -93,6 +95,7 @@ export default function Viewer({ showTransport = true, title, allowSource = fals
           <div className="viewer-canvas" ref={host} style={{ width: size.w, height: size.h }}>
             {allowSource && showHandles && <TransformOverlay width={size.w} height={size.h} />}
             {windowHandles && <WindowOverlay width={size.w} height={size.h} />}
+            {windowHandles && split != null && <SplitLine width={size.w} split={split} />}
             {guides && <div className="safe-guides"><div className="safe-action" /><div className="safe-title" /><div className="thirds" /></div>}
           </div>
         )}
@@ -130,6 +133,25 @@ function Transport({ playing, loop }: { playing: boolean; loop: boolean }) {
       <div className="tc-small dim">
         {playing && shuttle !== 1 ? `${shuttle}× · ` : ''}{playing ? `${fpsShown.toFixed(0)} fps · ` : ''}{formatTC(dur, fps)}
       </div>
+    </div>
+  );
+}
+
+/** Draggable before/after divider for the Color page viewer. */
+function SplitLine({ width, split }: { width: number; split: number }) {
+  const onDown = (e: React.PointerEvent) => {
+    e.stopPropagation();
+    const el = e.currentTarget as HTMLElement;
+    el.setPointerCapture(e.pointerId);
+    const left = el.parentElement!.getBoundingClientRect().left;
+    const move = (ev: PointerEvent) => useStore.setState({ compareSplit: Math.max(0, Math.min(1, (ev.clientX - left) / width)) });
+    const up = () => { el.removeEventListener('pointermove', move); el.removeEventListener('pointerup', up); };
+    el.addEventListener('pointermove', move);
+    el.addEventListener('pointerup', up);
+  };
+  return (
+    <div className="split-line" style={{ left: split * width }} onPointerDown={onDown}>
+      <span className="split-tag l">Before</span><span className="split-tag r">After</span>
     </div>
   );
 }

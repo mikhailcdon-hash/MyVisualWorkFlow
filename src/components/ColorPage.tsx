@@ -7,6 +7,7 @@ import { api, mediaUrl } from '../api';
 import { defaultGrade, formatTC } from '../model';
 import { builtinLuts, parseCube, registerLut } from '../engine/lut';
 import Viewer from './Viewer';
+import { getEngine } from '../engine/preview';
 import Scopes from './Scopes';
 import Timeline from './Timeline';
 import { Section, Slider } from './ui';
@@ -133,6 +134,76 @@ function GradeActions({ clip: c }: { clip: Clip }) {
 }
 
 function LutPanel({ clip: c }: { clip: Clip }) {
+  const [tab, setTab] = useState<'luts' | 'gallery'>('luts');
+  return (
+    <div className="lut-panel">
+      <div className="grade-tabs side-tabs">
+        <button className={tab === 'luts' ? 'active' : ''} onClick={() => setTab('luts')}>LUTs</button>
+        <button className={tab === 'gallery' ? 'active' : ''} onClick={() => setTab('gallery')}>Gallery</button>
+      </div>
+      {tab === 'luts' ? <LutList clip={c} /> : <Gallery clip={c} />}
+    </div>
+  );
+}
+
+/** Grab the current viewer frame as a small JPEG data URL (for gallery stills). */
+function grabThumb(): string {
+  const src = getEngine()?.canvas;
+  if (!src) return '';
+  const cv = document.createElement('canvas');
+  cv.width = 192; cv.height = Math.round(192 * (src.height / Math.max(1, src.width)));
+  cv.getContext('2d')!.drawImage(src, 0, 0, cv.width, cv.height);
+  return cv.toDataURL('image/jpeg', 0.8);
+}
+
+function Gallery({ clip: c }: { clip: Clip }) {
+  const stills = useStore((s) => s.project.gallery) || [];
+  const [editing, setEditing] = useState<string | null>(null);
+  const s = useStore.getState();
+  const save = async () => {
+    const n = stills.length + 1;
+    // grab the full graded frame, not the before/after split
+    const split = useStore.getState().compareSplit;
+    if (split != null) {
+      useStore.setState({ compareSplit: null });
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    }
+    const thumb = grabThumb();
+    if (split != null) useStore.setState({ compareSplit: split });
+    s.addStill({ id: Math.random().toString(36).slice(2, 10), name: `Look ${n}`, grade: { ...c.color, bypass: false }, thumb, created: Date.now() });
+    s.toast(`Saved grade as "Look ${n}"`, 'success');
+  };
+  const apply = (g: ColorGrade) => {
+    const ids = s.selection.length ? s.selection : [c.id];
+    s.updateClips(ids, () => ({ color: { ...g } }));
+  };
+  return (
+    <div className="gallery">
+      <div className="gallery-head">
+        <button className="small-btn" onClick={save} title="Save this clip's grade (with a preview) so you can reuse it on other clips">Grab Still</button>
+        <span className="dim small">Click a still to apply its grade to the selected clips</span>
+      </div>
+      <div className="gallery-grid">
+        {stills.length === 0 && <div className="dim small" style={{ padding: 8 }}>No stills yet. Grade a clip, then press Grab Still.</div>}
+        {stills.map((st) => (
+          <div key={st.id} className="still" title={`Apply "${st.name}"`} onClick={() => apply(st.grade)}>
+            {st.thumb ? <img src={st.thumb} alt="" /> : <div className="still-blank" />}
+            {editing === st.id ? (
+              <input className="still-name-input" autoFocus defaultValue={st.name} onClick={(e) => e.stopPropagation()}
+                onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Enter') (e.target as HTMLInputElement).blur(); if (e.key === 'Escape') setEditing(null); }}
+                onBlur={(e) => { const n = e.target.value.trim(); if (n && n !== st.name) s.renameStill(st.id, n); setEditing(null); }} />
+            ) : (
+              <div className="still-name" title="Double-click to rename" onDoubleClick={(e) => { e.stopPropagation(); setEditing(st.id); }}>{st.name}</div>
+            )}
+            <button className="still-del" title="Delete still" onClick={(e) => { e.stopPropagation(); s.removeStill(st.id); }}>×</button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function LutList({ clip: c }: { clip: Clip }) {
   const luts = useStore((s) => s.project.luts);
   const all: { id: string; name: string; path?: string }[] = [...builtinLuts, ...luts.filter((l) => !l.builtin)];
   const up = (patch: Partial<ColorGrade>, live?: boolean) => useStore.getState().updateGrade(c.id, patch, live);
@@ -150,7 +221,7 @@ function LutPanel({ clip: c }: { clip: Clip }) {
     }
   };
   return (
-    <div className="lut-panel">
+    <div>
       <Section title="LUTs" right={<button className="small-btn" onClick={importLut}>Import .cube</button>}>
         <div className="lut-list">
           <div className={`lut-item ${!c.color.lutId ? 'active' : ''}`} onClick={() => up({ lutId: null })}>None</div>

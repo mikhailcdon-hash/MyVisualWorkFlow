@@ -1,7 +1,7 @@
 // Global app state (zustand). The project is immutable: every edit produces a
 // new Project object, which makes undo/redo a simple stack of snapshots.
 import { create } from 'zustand';
-import type { Clip, MediaItem, Page, Project, Tool, Track, Transition, TitleData, ColorGrade, Marker } from './types';
+import type { Clip, MediaItem, Page, Project, Tool, Track, Transition, TitleData, ColorGrade, Marker, Still } from './types';
 import {
   baseClip, clearRange, clipEnd, defaultGrade, defaultTitle, newProject, newTrack, projectDuration, rippleShift,
   snapFrame, splitClip, uid, gapAt, trackClips,
@@ -23,6 +23,7 @@ interface State {
   snapping: boolean;
   rippleDelete: boolean;
   trackSize: 0 | 1 | 2; // timeline track height: small / medium / large
+  compareSplit: number | null; // Color page before/after wipe position (0..1), null = off
   playhead: number;
   playing: boolean;
   shuttle: number; // J/K/L playback rate
@@ -99,6 +100,9 @@ interface State {
   removeMarker: (id: string) => void;
 
   // luts
+  addStill: (still: Still) => void;
+  removeStill: (id: string) => void;
+  renameStill: (id: string, name: string) => void;
   addLut: (ref: { id: string; name: string; path?: string; builtin?: boolean }) => void;
 }
 
@@ -124,6 +128,7 @@ export const useStore = create<State>((set, get) => ({
   snapping: true,
   rippleDelete: false,
   trackSize: 1,
+  compareSplit: null,
   playhead: 0,
   playing: false,
   shuttle: 1,
@@ -451,6 +456,9 @@ export const useStore = create<State>((set, get) => ({
   updateMarker: (id, patch) => get().commit((p) => ({ ...p, markers: p.markers.map((m) => (m.id === id ? { ...m, ...patch } : m)) })),
   removeMarker: (id) => get().commit((p) => ({ ...p, markers: p.markers.filter((m) => m.id !== id) })),
 
+  addStill: (still) => get().commit((p) => ({ ...p, gallery: [...(p.gallery || []), still] })),
+  removeStill: (id) => get().commit((p) => ({ ...p, gallery: (p.gallery || []).filter((x) => x.id !== id) })),
+  renameStill: (id, name) => get().commit((p) => ({ ...p, gallery: (p.gallery || []).map((x) => (x.id === id ? { ...x, name } : x)) })),
   addLut: (ref) => set((s) => (s.project.luts.some((l) => l.id === ref.id) ? s : { project: { ...s.project, luts: [...s.project.luts, ref] }, dirty: true })),
 }));
 

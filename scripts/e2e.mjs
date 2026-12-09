@@ -80,6 +80,25 @@ await page.evaluate(() => {
 });
 await sleep(900);
 await shot('06-window');
+
+// before/after split + gallery still (real clicks)
+await page.getByRole('button', { name: 'Split', exact: true }).click();
+await page.getByRole('button', { name: 'Gallery', exact: true }).click();
+await page.getByRole('button', { name: 'Grab Still' }).click();
+await sleep(700);
+await shot('09-split-gallery');
+const gal = await page.evaluate(() => {
+  const s = window.__myvideo.useStore.getState();
+  const e = window.__myvideo.getEngine();
+  const p = s.project;
+  const b = p.clips.find((c) => c.name === 'clipB.mp4' && p.tracks.find((t) => t.id === c.trackId).kind === 'video');
+  s.set({ selection: [b.id] });
+  return { stills: (p.gallery || []).length, thumb: (p.gallery || [])[0]?.thumb.length, split: e.renderer.compareSplit, bId: b.id };
+});
+await page.locator('.still').first().click();
+const galB = await page.evaluate((id) => window.__myvideo.useStore.getState().project.clips.find((c) => c.id === id).color.exposure, gal.bId);
+console.log('gallery', JSON.stringify(gal), 'clipB exposure after apply', galB);
+await page.evaluate(() => { const s = window.__myvideo.useStore.getState(); s.undo(); window.__myvideo.useStore.setState({ compareSplit: null }); });
 await page.evaluate(() => window.__myvideo.useStore.getState().set({ page: 'edit' }));
 await sleep(500);
 await shot('07-edit-handles');

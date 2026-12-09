@@ -50,7 +50,7 @@ export class PreviewEngine {
       this.needsDraw = true;
     });
     this.unsub = useStore.subscribe((s, prev) => {
-      if (s.project !== prev.project || s.playhead !== prev.playhead || s.previewScale !== prev.previewScale) this.needsDraw = true;
+      if (s.project !== prev.project || s.playhead !== prev.playhead || s.previewScale !== prev.previewScale || s.compareSplit !== prev.compareSplit || s.page !== prev.page) this.needsDraw = true;
     });
     this.loop = this.loop.bind(this);
     this.raf = requestAnimationFrame(this.loop);
@@ -306,6 +306,8 @@ export class PreviewEngine {
 
   private draw(p: Project, visual: ReturnType<typeof evaluateVisual>, scale: number) {
     this.renderer.resize(p.width, p.height, scale);
+    const st = useStore.getState();
+    this.renderer.compareSplit = st.page === 'color' && st.compareSplit != null ? st.compareSplit : -1;
     const layers: Layer[] = [];
     for (const it of visual) {
       const m = it.clip.mediaId ? p.media.find((x) => x.id === it.clip.mediaId) : undefined;

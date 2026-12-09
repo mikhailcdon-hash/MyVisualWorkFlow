@@ -208,6 +208,7 @@ export interface Project {
   clips: Clip[];
   media: MediaItem[];
   luts: LutRef[];
+  gallery?: Still[];
   markers: Marker[];
   masterVolume: number;
 }
@@ -215,3 +216,6 @@ export interface Project {
 export type Page = 'edit' | 'color' | 'audio' | 'deliver';
 
 export type Tool = 'select' | 'blade' | 'trim' | 'slip';
+
+/** A saved grade ("still") in the Color page gallery, with a small preview image. */
+export interface Still { id: string; name: string; grade: ColorGrade; thumb: string; created: number }

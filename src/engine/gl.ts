@@ -63,6 +63,7 @@ uniform vec4 u_wipe;
 uniform float u_circle;
 uniform vec2 u_res;
 uniform float u_flipY;
+uniform float u_split;
 
 const vec3 W709 = vec3(0.2126, 0.7152, 0.0722);
 
@@ -173,6 +174,7 @@ void main(){
   vec2 uv = v_uv;
   if (u_flipY > 0.5) uv.y = 1.0 - uv.y;
   vec4 t = texture(u_tex, uv);
+  vec3 c0 = t.a > 0.0 ? t.rgb / t.a : vec3(0.0);
   if (u_blur > 0.01) {
     // 16-tap golden-angle disc blur
     vec4 acc = t; float wsum = 1.0;
@@ -198,6 +200,7 @@ void main(){
     float l = dot(c, W709);
     c += n * u_grain * 0.18 * (1.0 - abs(l - 0.5));
   }
+  if (v_out.x < u_split) c = c0; // before/after compare: left side ungraded
   c = mix(c, u_fade.rgb, u_fade.a);
   float a = t.a * u_opacity;
   o = vec4(c * a, a);
@@ -247,6 +250,8 @@ export class GLRenderer {
   private dummy2D: WebGLTexture;
   private targets: Target[] = [];
   private frameNo = 0;
+  /** Before/after wipe position in output space (0..1); -1 = off. Preview only. */
+  compareSplit = -1;
   width = 0; // project resolution
   height = 0;
   pixelW = 0; // actual render resolution
@@ -440,6 +445,7 @@ export class GLRenderer {
     gl.uniform1f(u.u_shad, g.shadows);
     gl.uniform1f(u.u_vig, g.vignette);
     gl.uniform1f(u.u_bypass, g.bypass ? 1 : 0);
+    gl.uniform1f(u.u_split, this.compareSplit);
     gl.uniform1f(u.u_opacity, layer.opacity);
     gl.uniform4fv(u.u_fade, layer.fadeColor ?? [0, 0, 0, 0]);
     gl.uniform4fv(u.u_wipe, layer.wipe ?? [-1, -1, 2, 2]);
