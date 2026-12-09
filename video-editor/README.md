@@ -36,9 +36,12 @@ The app has four pages, switched with the tabs at the bottom (or Shift+4 / 5 / 6
 | Page | What it's for |
 |------|---------------|
 | **Edit** | Import media, cut your story on the timeline, add titles/transitions, adjust clips in the Inspector |
-| **Color** | Grade each clip with Lift/Gamma/Gain/Offset wheels, primaries, LUTs, and watch the scopes |
-| **Audio** | Mixing console: a fader, pan, mute/solo and live meter per audio track, plus master |
-| **Deliver** | Pick a preset (YouTube, ProRes master, fast hardware export…) and render |
+| **Color** | Grade each clip with serial nodes: wheels, curves, qualifier, power windows, LUTs, effects; auto color, shot match, before/after split, a gallery of saved looks, and scopes |
+| **Audio** | Mixing console: a fader, pan, mute/solo and live meter per audio track, master bus and a LUFS loudness meter |
+| **Deliver** | Pick a preset (YouTube, ProRes master, fast hardware export, audio only…), render now or line up several jobs in the render queue |
+
+When the app opens you get a **Project Manager** with your recent projects and new-project presets
+(1080p, 4K, vertical for social). Reopen it any time with the **Projects** button.
 
 **Basic workflow**
 
@@ -53,6 +56,12 @@ The app has four pages, switched with the tabs at the bottom (or Shift+4 / 5 / 6
    press **B** for the blade tool or **⌘B / S** to split at the playhead, **Delete** to remove
    (**Shift+Delete** closes the gap). **T** switches to ripple trim. Alt-drag a clip to duplicate it.
    Drag the little white squares at a clip's top corners to make fades.
+   More precise tools: **Y** = slip (drag a clip to change which part of the source it shows),
+   **Alt-drag a cut between two clips** = roll (move the edit point), **Alt-drag in slip mode** =
+   slide (move a clip between its neighbours). Audio clips show a volume line you can drag up/down;
+   Alt-click it to add a volume keyframe. Drag the edge of a transition to change its length.
+   Right-click a clip for freeze frame, reverse, stabilize, speed and more.
+   The **History** tab (next to Media Pool) lists every edit; click one to go back to it.
 4. Open the **Effects** tab for transitions (drag one onto a clip), title templates and generators.
 5. Grade on the **Color** page, balance sound on the **Audio** page.
 6. Render on the **Deliver** page.
@@ -66,10 +75,11 @@ autosaves every 20 seconds and restores your last session if it closes unexpecte
 - **Electron** desktop shell with a **React + TypeScript** interface (built with Vite).
 - **Preview engine** (`src/engine/preview.ts`): keeps `<video>`/`<audio>` elements in sync with
   the playhead and draws every frame through a **WebGL2 compositor** (`src/engine/gl.ts`).
-- **Color engine**: every clip is graded on the GPU in one shader pass: exposure, white balance,
+- **Color engine**: every clip is graded on the GPU (one shader pass per color node): exposure, white balance,
   lift/gamma/gain/offset, contrast/pivot, saturation, hue, highlights/shadows, vignette and real
   3D LUTs (`.cube` import, plus 8 built-in looks). Adjustment clips grade everything under them.
-- **Audio**: Web Audio mixer (clip gain → track fader/pan → master) with peak meters.
+- **Audio**: Web Audio mixer (clip EQ/compressor/gain → track fader/pan → master) with peak meters and an
+  AudioWorklet-based EBU R128 loudness meter (`src/engine/loudness.ts`).
 - **Export** (`src/engine/exporter.ts`, `electron/export.cjs`, `electron/decoder.cjs`): FFmpeg decodes
   each clip frame-accurately, the *same* WebGL engine renders each frame (so the export matches the
   viewer exactly), and FFmpeg encodes video and mixes all the audio from the original files.
@@ -91,7 +101,7 @@ scripts/e2e.mjs  automated end-to-end test that drives the real app
 ## Testing
 
 - `npm test` runs the unit tests for the timeline logic, evaluation and LUT parsing.
-- `npm run build && node scripts/e2e.mjs <folder-with-media> test-output` launches the real app,
+- `npm run build && node scripts/e2e.mjs <folder-with-media> test-output` (on Linux wrap it in `xvfb-run -a`) launches the real app,
   imports media, builds an edit with transitions/titles/grades, plays it, visits every page,
   takes screenshots and renders an export.
 
@@ -131,16 +141,27 @@ scripts/e2e.mjs  automated end-to-end test that drives the real app
 - [x] Source viewer with in/out marks and 3-point editing: Insert (F9), Overwrite (F10), Place on Top (F12), Append (Shift+F12)
 - [x] Deliver page: presets, H.264/H.265/ProRes/VP9 and Apple hardware encoding, resolution, in/out range rendering, progress + cancel
 
+**Done (v0.2, overnight additions)**
+- [x] On-viewer handles: drag/scale/rotate the selected clip on the Edit viewer, drag power windows on the Color viewer
+- [x] Slip (Y), roll (Alt-drag a cut) and slide (Alt-drag in slip mode) edits; drag transition length; S/M/L track heights
+- [x] Volume line on audio clips (drag, Alt-click for keyframes)
+- [x] Serial color nodes (each node is a full correction with its own qualifier/window/LUT)
+- [x] Auto color balance and shot match; before/after split wipe; Gallery of saved looks (grab still / apply)
+- [x] LUFS loudness meter (momentary, short-term, integrated with gating) and loudness normalization on export (−14/−16/−23 LUFS)
+- [x] Render queue (several jobs, render all), audio-only export (WAV/AAC/MP3), export the current frame as PNG
+- [x] Reverse clip and stabilize clip (rendered in place with FFmpeg / vid.stab)
+- [x] Undo History panel, media pool hover-skimming, welcome screen / project manager with recent projects
+- [x] Recovers from GPU resets (WebGL context loss)
+
 **Next**
 - [ ] Keyframes for color grades, plus a curve/graph editor for keyframes
-- [ ] Replace / fit-to-fill edits, ripple overwrite, slip & slide tools
-- [ ] Node-based color graph (multiple corrections per clip), window tracking and on-viewer window handles
-- [ ] Hue vs Hue/Sat/Lum curves and shot color match
-- [ ] Track-level audio effects, loudness meter (LUFS) and loudness normalization on export
-- [ ] Speed ramps, freeze frames, reverse clips, optical-flow retiming
-- [ ] Multicam editing, compound clips, nested timelines
-- [ ] Effects library (blur, sharpen, glow, film grain, stabilization)
+- [ ] Replace / fit-to-fill edits, ripple overwrite
+- [ ] Parallel/layer color nodes, window tracking
+- [ ] Hue vs Hue/Sat/Lum curves
+- [ ] Track-level audio effects and buses
+- [ ] Speed ramps and optical-flow retiming
+- [ ] Multicam editing, compound clips, nested timelines, multiple timelines per project
 - [ ] Auto-captions (speech to text)
 - [ ] Background render cache and GPU decoding via WebCodecs for 4K/8K smoothness
-- [ ] Render queue with multiple jobs, XML/EDL/OTIO interchange with other editors
+- [ ] XML/EDL/OTIO interchange with other editors
 - [ ] Code signing + notarized macOS builds
