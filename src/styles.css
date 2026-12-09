@@ -358,3 +358,5 @@ input[type='color'] { padding: 0; width: 44px; height: 22px; background: none; }
 .curves-side { display: flex; flex-direction: column; gap: 4px; }
 .curves-side > button:not(.small-btn) { font-weight: 800; width: 40px; background: var(--bg3); }
 .curves-side > button.active { outline: 1px solid currentColor; }
+
+.fx-sub { margin-top: 6px; font-weight: 700; color: var(--text-dim); font-size: 10px; text-transform: uppercase; letter-spacing: 0.8px; }

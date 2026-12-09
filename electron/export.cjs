@@ -78,6 +78,14 @@ function buildArgs(s) {
       ...atempoChain(speed),
       `volume=${(c.volume ?? 1).toFixed(4)}`,
     ];
+    const fx = c.fx;
+    if (fx) {
+      if (fx.denoise > 0) chain.push(`afftdn=nr=${(6 + fx.denoise * 24).toFixed(1)}`);
+      if (Math.abs(fx.low) > 0.05) chain.push(`bass=g=${fx.low.toFixed(2)}:f=120`);
+      if (Math.abs(fx.mid) > 0.05) chain.push(`equalizer=f=1000:t=q:w=0.9:g=${fx.mid.toFixed(2)}`);
+      if (Math.abs(fx.high) > 0.05) chain.push(`treble=g=${fx.high.toFixed(2)}:f=6000`);
+      if (fx.comp > 0) chain.push(`acompressor=threshold=${Math.pow(10, (-10 - 30 * fx.comp) / 20).toFixed(4)}:ratio=${(1 + 7 * fx.comp).toFixed(2)}:attack=5:release=120:knee=3:makeup=${(1 + fx.comp * 2).toFixed(2)}`);
+    }
     if (c.volumeKeys && c.volumeKeys.length) chain.push(`volume='${keyExpr(c.volumeKeys)}':eval=frame`);
     if (c.pan && Math.abs(c.pan) > 0.01) {
       const l = Math.min(1, 1 - c.pan).toFixed(3);

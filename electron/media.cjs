@@ -126,4 +126,10 @@ async function makeProxy(cacheDir, file, duration, onProgress) {
   return out;
 }
 
-module.exports = { probe, thumbnails, waveform, makeProxy, run };
+async function grabFrame(cacheDir, file, t) {
+  const out = path.join(cacheDir, `frame-${cacheKey(file, String(t))}.png`);
+  if (!fs.existsSync(out)) await run(ffmpegPath, ['-v', 'error', '-y', '-ss', String(Math.max(0, t)), '-i', file, '-frames:v', '1', out]);
+  return out;
+}
+
+module.exports = { grabFrame, probe, thumbnails, waveform, makeProxy, run };

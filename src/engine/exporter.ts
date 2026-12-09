@@ -56,6 +56,7 @@ export async function exportProject(p: Project, o: ExportOptions, onProgress: (p
       volume: c.volume * track.volume, pan: Math.max(-1, Math.min(1, c.pan + track.pan)),
       fadeIn: c.start >= o.rangeStart ? c.fadeIn : 0, fadeOut: clipEnd(c) <= o.rangeEnd ? c.fadeOut : 0,
       // keyframed clip volume, relative to the base volume already applied above
+      fx: c.audioFx,
       volumeKeys: c.keyframes?.volume?.length ? c.keyframes.volume.map((k) => ({ t: k.t - keyShift, v: c.volume > 0 ? k.v / c.volume : 0 })) : undefined,
     });
   }

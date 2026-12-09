@@ -122,6 +122,8 @@ scripts/e2e.mjs  automated end-to-end test that drives the real app
 - [x] Custom curves (Y/R/G/B), blur, sharpen and film grain per clip
 - [x] Subtitles: import .srt onto a subtitle track, export titles as .srt
 - [x] Scopes: RGB parade, luma waveform, vectorscope, histogram
+- [x] Clip audio EQ (low/mid/high), compressor, noise reduction (export) with a one-click "Voice" preset
+- [x] Freeze frame at the playhead (right-click a clip)
 - [x] Audio page: mixer with faders, pan, mute/solo, live meters, master bus; clip volume/pan/fades
 - [x] Keyframe animation for position, zoom, rotation, opacity and volume (◆ buttons in the Inspector)
 - [x] Source viewer with in/out marks and 3-point editing: Insert (F9), Overwrite (F10), Place on Top (F12), Append (Shift+F12)
@@ -132,7 +134,7 @@ scripts/e2e.mjs  automated end-to-end test that drives the real app
 - [ ] Replace / fit-to-fill edits, ripple overwrite, slip & slide tools
 - [ ] Node-based color graph with qualifiers (HSL keying), power windows and tracking
 - [ ] Hue vs Hue/Sat/Lum curves and shot color match
-- [ ] Audio effects (EQ, compressor, noise reduction), audio keyframes, loudness meter (LUFS)
+- [ ] Track-level audio effects, loudness meter (LUFS) and loudness normalization on export
 - [ ] Speed ramps, freeze frames, reverse clips, optical-flow retiming
 - [ ] Multicam editing, compound clips, nested timelines
 - [ ] Effects library (blur, sharpen, glow, film grain, stabilization)

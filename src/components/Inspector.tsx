@@ -126,6 +126,8 @@ function ClipInspector({ clip: c, count, audioPartner }: { clip: Clip; count: nu
 
 function AudioSection({ clip: c }: { clip: Clip }) {
   const upd = (patch: Partial<Clip>, live?: boolean) => useStore.getState().updateClip(c.id, patch, live);
+  const fx = c.audioFx ?? { low: 0, mid: 0, high: 0, comp: 0, denoise: 0 };
+  const setFx = (patch: Partial<typeof fx>, live?: boolean) => upd({ audioFx: { ...fx, ...patch } }, live);
   return (
     <Section title="Audio">
       <KeyframeNav clip={c} />
@@ -134,6 +136,17 @@ function AudioSection({ clip: c }: { clip: Clip }) {
       <Slider label="Pan" value={c.pan} min={-1} max={1} step={0.01} def={0} format={(v) => (Math.abs(v) < 0.01 ? 'C' : v < 0 ? `L${Math.round(-v * 100)}` : `R${Math.round(v * 100)}`)} onChange={(v, l) => upd({ pan: v }, l)} />
       <Slider label="Fade in" value={c.fadeIn} min={0} max={Math.min(10, c.duration / 2)} step={0.01} def={0} unit="s" onChange={(v, l) => upd({ fadeIn: v }, l)} />
       <Slider label="Fade out" value={c.fadeOut} min={0} max={Math.min(10, c.duration / 2)} step={0.01} def={0} unit="s" onChange={(v, l) => upd({ fadeOut: v }, l)} />
+      <div className="fx-sub">EQ & dynamics</div>
+      <Slider label="Low (bass)" value={fx.low} min={-15} max={15} step={0.1} def={0} unit=" dB" onChange={(v, l) => setFx({ low: v }, l)} />
+      <Slider label="Mid" value={fx.mid} min={-15} max={15} step={0.1} def={0} unit=" dB" onChange={(v, l) => setFx({ mid: v }, l)} />
+      <Slider label="High (treble)" value={fx.high} min={-15} max={15} step={0.1} def={0} unit=" dB" onChange={(v, l) => setFx({ high: v }, l)} />
+      <Slider label="Compressor" value={fx.comp} min={0} max={1} step={0.01} def={0} format={(v) => (v ? `${Math.round(v * 100)}%` : 'Off')} onChange={(v, l) => setFx({ comp: v }, l)} />
+      <Slider label="Denoise" value={fx.denoise} min={0} max={1} step={0.01} def={0} format={(v) => (v ? `${Math.round(v * 100)}%` : 'Off')} onChange={(v, l) => setFx({ denoise: v }, l)} />
+      <div className="btn-row">
+        <button className="small-btn" onClick={() => setFx({ low: -2, mid: 2, high: 3, comp: 0.5, denoise: 0.3 })}>Voice preset</button>
+        <button className="small-btn" onClick={() => setFx({ low: 0, mid: 0, high: 0, comp: 0, denoise: 0 })}>Reset</button>
+      </div>
+      {fx.denoise > 0 && <div className="dim small">Noise reduction is applied when you render (not in live preview).</div>}
     </Section>
   );
 }

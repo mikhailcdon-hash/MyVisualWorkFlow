@@ -100,6 +100,19 @@ const ins = await page.evaluate(() => {
   return p.clips.filter((c) => c.trackId === v1).sort((a, b) => a.start - b.start).map((c) => `${c.name}@${c.start.toFixed(2)}+${c.duration.toFixed(2)} in${c.in.toFixed(2)}`);
 });
 console.log('after F9 insert (clips', before, '->', ins.length, '):', ins.join(' | '));
+// audio fx + freeze frame
+await page.evaluate(async () => {
+  const s = window.__myvideo.useStore.getState();
+  const music = s.project.clips.find((c) => c.name === 'music.wav');
+  s.updateClip(music.id, { audioFx: { low: 3, mid: -2, high: 4, comp: 0.6, denoise: 0.3 } });
+  const b = s.project.clips.find((c) => c.name === 'clipB.mp4' && c.start > 5 && s.project.tracks.find((t) => t.id === c.trackId).kind === 'video');
+  await window.__myvideo.freezeFrame(b.id, b.start + 1);
+});
+console.log('after freeze:', await page.evaluate(() => {
+  const p = window.__myvideo.useStore.getState().project;
+  const v1 = p.tracks.find((t) => t.name === 'V1').id;
+  return p.clips.filter((c) => c.trackId === v1).sort((a, b) => a.start - b.start).map((c) => `${c.name}@${c.start.toFixed(1)}`).join(' | ');
+}));
 // keyframe: fade the title's opacity and zoom
 await page.evaluate(() => {
   const s = window.__myvideo.useStore.getState();

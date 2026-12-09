@@ -115,6 +115,14 @@ export interface Keyframe {
   ease: 'linear' | 'smooth' | 'hold';
 }
 
+export interface AudioFx {
+  low: number; // dB, low shelf @ 120 Hz
+  mid: number; // dB, peak @ 1 kHz
+  high: number; // dB, high shelf @ 6 kHz
+  comp: number; // 0..1 compressor amount
+  denoise: number; // 0..1 noise reduction (applied on export)
+}
+
 export type ClipKind = 'media' | 'title' | 'solid' | 'adjustment';
 
 export type BlendMode = 'normal' | 'add' | 'screen' | 'multiply';
@@ -143,6 +151,7 @@ export interface Clip {
   solidColor?: string;
   label?: string; // clip color label
   keyframes?: Partial<Record<KeyProp, Keyframe[]>>;
+  audioFx?: AudioFx;
 }
 
 export interface Marker {

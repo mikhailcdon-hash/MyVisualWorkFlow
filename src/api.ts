@@ -27,7 +27,7 @@ export interface ExportSettings {
   bitrateMbps?: number;
   audioBitrate?: number;
   masterVolume: number;
-  audioClips: { file: string; start: number; in: number; duration: number; volume: number; pan: number; fadeIn: number; fadeOut: number; speed: number; volumeKeys?: { t: number; v: number }[] }[];
+  audioClips: { file: string; start: number; in: number; duration: number; volume: number; pan: number; fadeIn: number; fadeOut: number; speed: number; volumeKeys?: { t: number; v: number }[]; fx?: { low: number; mid: number; high: number; comp: number; denoise: number } }[];
 }
 
 export interface Bridge {
@@ -54,6 +54,7 @@ export interface Bridge {
   decoderRead(id: string): Promise<Uint8Array | null>;
   decoderClose(id: string): Promise<void>;
   readText(p: string): Promise<string>;
+  grabFrame(p: string, t: number): Promise<string>;
   reveal(p: string): Promise<void>;
   confirmClose(): Promise<void>;
   pathForFile(f: File): string;

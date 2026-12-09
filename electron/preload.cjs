@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld('api', {
   probe: invoke('media:probe'),
   thumbnails: invoke('media:thumbnails'),
   waveform: invoke('media:waveform'),
+  grabFrame: invoke('media:grabFrame'),
   proxy: invoke('media:proxy'),
   exportStart: invoke('export:start'),
   exportFrame: invoke('export:frame'),

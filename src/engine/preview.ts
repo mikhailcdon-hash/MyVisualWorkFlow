@@ -14,7 +14,7 @@ import { baseLayer, playablePath, staticLayer } from './sources';
 import { projectDuration } from '../model';
 
 interface TrackBus { gain: GainNode; pan: StereoPannerNode; analyser: AnalyserNode }
-interface AudioVoice { el: HTMLAudioElement; src: MediaElementAudioSourceNode; gain: GainNode; pan: StereoPannerNode; trackId: string; mediaPath: string }
+interface AudioVoice { el: HTMLAudioElement; src: MediaElementAudioSourceNode; gain: GainNode; pan: StereoPannerNode; low: BiquadFilterNode; mid: BiquadFilterNode; high: BiquadFilterNode; comp: DynamicsCompressorNode; trackId: string; mediaPath: string }
 
 type FrameListener = (canvas: HTMLCanvasElement) => void;
 
@@ -106,8 +106,12 @@ export class PreviewEngine {
     const src = ctx.createMediaElementSource(el);
     const gain = ctx.createGain();
     const pan = ctx.createStereoPanner();
-    src.connect(gain).connect(pan).connect(this.bus(c.trackId).gain);
-    v = { el, src, gain, pan, trackId: c.trackId, mediaPath: path };
+    const low = ctx.createBiquadFilter(); low.type = 'lowshelf'; low.frequency.value = 120;
+    const mid = ctx.createBiquadFilter(); mid.type = 'peaking'; mid.frequency.value = 1000; mid.Q.value = 0.9;
+    const high = ctx.createBiquadFilter(); high.type = 'highshelf'; high.frequency.value = 6000;
+    const comp = ctx.createDynamicsCompressor();
+    src.connect(low).connect(mid).connect(high).connect(comp).connect(gain).connect(pan).connect(this.bus(c.trackId).gain);
+    v = { el, src, gain, pan, low, mid, high, comp, trackId: c.trackId, mediaPath: path };
     this.voices.set(c.id, v);
     return v;
   }
@@ -119,6 +123,7 @@ export class PreviewEngine {
     v.src.disconnect();
     v.gain.disconnect();
     v.pan.disconnect();
+    v.low.disconnect(); v.mid.disconnect(); v.high.disconnect(); v.comp.disconnect();
     v.el.removeAttribute('src');
     this.voices.delete(id);
   }
@@ -219,6 +224,14 @@ export class PreviewEngine {
         if (Math.abs(v.el.playbackRate - rate) > 1e-3) v.el.playbackRate = rate;
         const want = it.srcTime;
         v.gain.gain.value = it.clip.volume * fadeGain(it.clip, t);
+        const fx = it.clip.audioFx;
+        v.low.gain.value = fx?.low ?? 0;
+        v.mid.gain.value = fx?.mid ?? 0;
+        v.high.gain.value = fx?.high ?? 0;
+        const amt = fx?.comp ?? 0;
+        v.comp.threshold.value = amt > 0 ? -10 - 30 * amt : 0;
+        v.comp.ratio.value = amt > 0 ? 1 + 7 * amt : 1;
+        v.comp.knee.value = amt > 0 ? 10 : 0;
         v.pan.pan.value = it.clip.pan;
         if (v.el.paused) { v.el.currentTime = want; v.el.play().catch(() => {}); }
         else if (Math.abs(v.el.currentTime - want) > 0.12) v.el.currentTime = want;
