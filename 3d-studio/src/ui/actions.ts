@@ -2,7 +2,8 @@
 
 import { useApp, emptyEditSel } from '../core/store';
 import * as Ops from '../core/ops';
-import { Engine, enterEditMode, exitEditMode } from '../viewport/engine';
+import { Engine, enterEditMode, exitEditMode, enterSculptMode } from '../viewport/engine';
+import { subdivide } from '../core/meshops';
 import { openFiles, saveFile, desktop } from '../io/platform';
 import { importFile, exportScene, ExportFormat, serializeProject, parseProject, PROJECT_EXT } from '../io/formats';
 import { DocDraft } from '../core/store';
@@ -133,8 +134,36 @@ export function selectAll() {
 
 export function toggleEditMode() {
   const s = st();
-  if (s.mode === 'edit') exitEditMode();
+  if (s.mode !== 'object') exitEditMode();
   else enterEditMode();
+}
+
+export function setMode(m: 'object' | 'edit' | 'sculpt') {
+  const s = st();
+  if (m === s.mode) return;
+  if (m === 'object') exitEditMode();
+  else if (m === 'edit') { if (s.mode !== 'object') s.set({ mode: 'object' }); enterEditMode(); }
+  else { if (s.mode !== 'object') s.set({ mode: 'object' }); enterSculptMode(); }
+}
+
+/** Add detail for sculpting: subdivide until the mesh has about `target` vertices. */
+export function addSculptDetail(smooth: boolean) {
+  const s = st();
+  const id = s.active;
+  const o = id ? s.doc.objects[id] : null;
+  if (!o?.mesh) return;
+  s.runOp({
+    label: smooth ? 'Subdivide (smooth)' : 'Subdivide (keep shape)',
+    apply: (doc) => {
+      const d = new DocDraft(doc);
+      let m = doc.objects[id!].mesh!;
+      // one level at a time, at most ~300k vertices
+      if (m.v.length / 3 * 4 > 300000) return { doc, message: 'Already very detailed' };
+      m = subdivide(m, 1, smooth);
+      d.setMesh(id!, m);
+      return { doc: d.doc, message: `Now ${(m.v.length / 3).toLocaleString()} vertices` };
+    },
+  }, {});
 }
 
 export function setSelMode(m: 'vert' | 'edge' | 'face') {

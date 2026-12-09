@@ -5,7 +5,7 @@ import { create } from 'zustand';
 import { Doc, SceneObject, emptyDoc, Material, defaultMaterial, descendants } from './doc';
 import { MeshData } from './mesh';
 
-export type Mode = 'object' | 'edit';
+export type Mode = 'object' | 'edit' | 'sculpt';
 export type SelMode = 'vert' | 'edge' | 'face';
 export type Tool = 'select' | 'move' | 'rotate' | 'scale' | 'measure';
 export type Shading = 'wire' | 'solid' | 'material' | 'render';
@@ -71,6 +71,7 @@ export interface AppState {
   dirty: boolean;
   dialog: null | 'export' | 'shortcuts' | 'printCheck' | 'about' | 'settings';
   rightTab: 'object' | 'modifiers' | 'material' | 'scene';
+  brush: import('../viewport/sculpt').BrushSettings;
   libraryOpen: boolean;
 
   // ---- actions ----
@@ -128,6 +129,7 @@ export const useApp = create<AppState>((set, get) => ({
   dialog: null,
   rightTab: 'object',
   libraryOpen: true,
+  brush: { type: 'draw', radius: 60, strength: 0.5, invert: false, symmetryX: false },
 
   commit: (label, doc, extra) => {
     const s = get();
@@ -217,6 +219,10 @@ function sanitize(s: AppState, doc: Doc): Partial<AppState> {
   const selected = s.selected.filter((id) => doc.objects[id]);
   const active = s.active && doc.objects[s.active] ? s.active : selected[selected.length - 1] ?? null;
   const patch: Partial<AppState> = { selected, active };
+  if (s.mode === 'sculpt') {
+    const o = active ? doc.objects[active] : null;
+    if (!o || !o.mesh) patch.mode = 'object';
+  }
   if (s.mode === 'edit') {
     const o = active ? doc.objects[active] : null;
     if (!o || !o.mesh) { patch.mode = 'object'; patch.editSel = emptyEditSel(); }
@@ -273,7 +279,7 @@ export class DocDraft {
   setMesh(id: string, mesh: MeshData, keepPrim = false) {
     const o = this.obj(id);
     o.mesh = mesh;
-    if (!keepPrim) o.prim = undefined;
+    if (!keepPrim) { o.prim = undefined; o.text = undefined; }
   }
   material(id: string): Material {
     const m = this.doc.materials[id];

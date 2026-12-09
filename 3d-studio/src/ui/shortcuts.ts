@@ -44,6 +44,12 @@ export const SHORTCUTS: Shortcut[] = [
   { group: 'Objects', keys: 'Mod+T', label: 'Apply rotation & scale', when: 'object' },
   { group: 'Objects', keys: 'H', label: 'Hide (Alt+H shows all)' },
   { group: 'Mesh editing', keys: '1 2 3', label: 'Vertex / Edge / Face select', when: 'edit' },
+  { group: 'Sculpting', keys: 'Drag', label: 'Sculpt with the current brush' },
+  { group: 'Sculpting', keys: 'Shift+Drag', label: 'Smooth' },
+  { group: 'Sculpting', keys: 'Mod+Drag', label: 'Subtract (dig in)' },
+  { group: 'Sculpting', keys: '1 … 7', label: 'Draw, Inflate, Smooth, Grab, Flatten, Pinch, Crease' },
+  { group: 'Sculpting', keys: '[ ]', label: 'Smaller / bigger brush' },
+  { group: 'Sculpting', keys: 'X', label: 'Mirror X on/off' },
   { group: 'Mesh editing', keys: 'Shift+E', label: 'Extrude', when: 'edit' },
   { group: 'Mesh editing', keys: 'I', label: 'Inset', when: 'edit' },
   { group: 'Mesh editing', keys: 'Mod+B', label: 'Bevel', when: 'edit' },
@@ -114,6 +120,12 @@ export function handleKey(e: KeyboardEvent) {
     return;
   }
 
+  if (s.mode === 'sculpt') {
+    const brushes = ['draw', 'inflate', 'smooth', 'grab', 'flatten', 'pinch', 'crease'] as const;
+    if (/^[1-7]$/.test(k)) { s.set({ brush: { ...s.brush, type: brushes[+k - 1] } }); return handled(); }
+    if (k === '[' || k === ']') { s.set({ brush: { ...s.brush, radius: Math.max(5, Math.min(300, Math.round(s.brush.radius * (k === ']' ? 1.15 : 1 / 1.15)))) } }); return handled(); }
+    if (k === 'x') { s.set({ brush: { ...s.brush, symmetryX: !s.brush.symmetryX } }); s.toast(`Mirror X ${!s.brush.symmetryX ? 'on' : 'off'}`); return handled(); }
+  }
   switch (k) {
     case 'tab': A.toggleEditMode(); return handled();
     case 'escape':

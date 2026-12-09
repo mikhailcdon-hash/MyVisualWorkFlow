@@ -7,7 +7,8 @@ import { PRIMITIVES, PrimitiveKind } from '../core/primitives';
 import { SceneObject, childrenOf } from '../core/doc';
 import { Icon, ShapeIcon } from './icons';
 import { NumberField, Check } from './widgets';
-import { engine, toggleHole, deleteSelection } from './actions';
+import { engine, toggleHole, deleteSelection, addSculptDetail } from './actions';
+import { BrushType, BRUSH_LABELS } from '../viewport/sculpt';
 import { isMac } from '../io/platform';
 
 const mod = isMac ? '⌘' : 'Ctrl+';
@@ -37,7 +38,7 @@ export function Toolbar() {
         );
       })}
       <div className="tb-sep" />
-      {mode === 'edit' ? (
+      {mode === 'sculpt' ? <BrushButtons /> : mode === 'edit' ? (
         <>
           <button className="tb" title="Extrude (X… in Blender is E; here: Shift+E)" onClick={() => run(Ops.extrude, { distance: 5 })}><Icon.extrude /></button>
           <button className="tb" title="Inset faces (I)" onClick={() => run(Ops.inset, { thickness: 2, depth: 0 })}><Icon.inset /></button>
@@ -54,6 +55,60 @@ export function Toolbar() {
           <button className="tb" title="Toggle Solid / Hole (H… is hide; use Shift+H)" onClick={() => toggleHole()}><Icon.hole /></button>
         </>
       )}
+    </div>
+  );
+}
+
+const BRUSH_KEYS: Record<BrushType, string> = { draw: '1', inflate: '2', smooth: '3', grab: '4', flatten: '5', pinch: '6', crease: '7' };
+const BrushIcon = ({ t }: { t: BrushType }) => {
+  const paths: Record<BrushType, React.ReactNode> = {
+    draw: <path d="M3 17c4 0 4-6 9-6s5 6 9 6" />,
+    inflate: <><circle cx="12" cy="13" r="6" /><path d="M12 3v3M5 6l2 2M19 6l-2 2" /></>,
+    smooth: <path d="M3 15c3-2 6-2 9 0s6 2 9 0" />,
+    grab: <><path d="M8 13V6a1.5 1.5 0 0 1 3 0v6M11 11V4.5a1.5 1.5 0 0 1 3 0V11M14 11V6a1.5 1.5 0 0 1 3 0v8a6 6 0 0 1-6 6h-1a6 6 0 0 1-5-3l-2-4a1.5 1.5 0 0 1 2.5-1.5L8 13" /></>,
+    flatten: <><path d="M3 14h18" /><path d="M6 10l3 4M18 10l-3 4" /></>,
+    pinch: <><path d="M4 8l6 4-6 4M20 8l-6 4 6 4" /></>,
+    crease: <path d="M3 8l9 8 9-8" />,
+  };
+  return <svg width={18} height={18} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round">{paths[t]}</svg>;
+};
+
+function BrushButtons() {
+  const brush = useApp((s) => s.brush);
+  return (
+    <>
+      {(Object.keys(BRUSH_LABELS) as BrushType[]).map((t) => (
+        <button key={t} className={`tb ${brush.type === t ? 'on' : ''}`} title={`${BRUSH_LABELS[t]} brush (${BRUSH_KEYS[t]})`} onClick={() => useApp.getState().set({ brush: { ...brush, type: t } })}><BrushIcon t={t} /></button>
+      ))}
+    </>
+  );
+}
+
+/** Brush settings shown across the top of the viewport in Sculpt mode. */
+export function SculptBar() {
+  const mode = useApp((s) => s.mode);
+  const brush = useApp((s) => s.brush);
+  const verts = useApp((s) => (s.active && s.doc.objects[s.active]?.mesh ? s.doc.objects[s.active].mesh!.v.length / 3 : 0));
+  if (mode !== 'sculpt') return null;
+  const set = (p: Partial<typeof brush>) => useApp.getState().set({ brush: { ...brush, ...p } });
+  return (
+    <div className="sculptbar">
+      <b>{BRUSH_LABELS[brush.type]}</b>
+      <label>Radius</label>
+      <input type="range" min={5} max={300} value={brush.radius} onChange={(e) => set({ radius: +e.target.value })} title="[ and ] keys" />
+      <span className="val">{brush.radius}px</span>
+      <label>Strength</label>
+      <input type="range" min={0.02} max={1} step={0.02} value={brush.strength} onChange={(e) => set({ strength: +e.target.value })} />
+      <span className="val">{brush.strength.toFixed(2)}</span>
+      <div className="seg">
+        <button className={!brush.invert ? 'on' : ''} onClick={() => set({ invert: false })} title="Add (default)">+ Add</button>
+        <button className={brush.invert ? 'on' : ''} onClick={() => set({ invert: true })} title="Subtract (or hold Ctrl/⌘)">− Sub</button>
+      </div>
+      <Check checked={brush.symmetryX} onChange={(v) => set({ symmetryX: v })} label="Mirror X" />
+      <span className="sep" />
+      <span className="val" title="More vertices = finer detail">{verts.toLocaleString()} verts</span>
+      <button className="btn" onClick={() => addSculptDetail(true)} title="Subdivide and smooth: more detail, rounder shape">Add detail</button>
+      <button className="btn" onClick={() => addSculptDetail(false)} title="Subdivide without changing the shape">Add detail (keep shape)</button>
     </div>
   );
 }
@@ -91,6 +146,12 @@ export function Library() {
             <span>{PRIMITIVES[k].label}</span>
           </button>
         ))}
+        <button className="shape" draggable title="3D text: click to add, then type in the panel on the right"
+          onDragStart={(e) => { e.dataTransfer.setData('application/x-facet-shape', 'text'); e.dataTransfer.effectAllowed = 'copy'; }}
+          onClick={() => { const s = useApp.getState(); if (s.mode === 'edit') s.set({ mode: 'object' }); s.runOp(Ops.addText, {}); if (asHole) toggleHole(); s.set({ rightTab: 'object' }); }}>
+          <svg width={38} height={38} viewBox="0 0 40 40"><text x="20" y="29" textAnchor="middle" fontSize="24" fontWeight="700" fill="#8fb6f2" stroke="#1f2b3d" strokeWidth="0.6" fontFamily="Helvetica, Arial">Aa</text></svg>
+          <span>Text</span>
+        </button>
       </div>
       <div className="lib-opts"><Check checked={asHole} onChange={setAsHole} label="Add as hole" /></div>
       <div className="panel-title">Add</div>
@@ -287,10 +348,12 @@ export function StatusBar() {
     for (const o of Object.values(doc.objects)) if (o.mesh) { v += o.mesh.v.length / 3; f += o.mesh.f.length; }
     return { v, f };
   })();
-  const selInfo = mode === 'edit'
+  const selInfo = mode === 'sculpt' ? 'Sculpting' : mode === 'edit'
     ? `${selMode === 'vert' ? editSel.verts.length + ' vertices' : selMode === 'edge' ? editSel.edges.length + ' edges' : editSel.faces.length + ' faces'} selected`
     : `${selected.length} selected`;
-  const hint = mode === 'edit'
+  const hint = mode === 'sculpt'
+    ? 'Sculpt mode · drag on the surface · Shift = smooth · Ctrl/⌘ = subtract · [ ] brush size · 1–7 brushes · Tab to leave'
+    : mode === 'edit'
     ? 'Edit mode · 1/2/3 vertex/edge/face · click / Shift-click / drag box · Option-click edge loop · Tab to leave'
     : 'Right-drag orbit · Shift+right-drag pan · scroll zoom · double-click to edit a mesh · Tab edit mode';
   return (

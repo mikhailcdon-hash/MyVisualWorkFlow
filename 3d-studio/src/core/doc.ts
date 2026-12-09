@@ -44,6 +44,8 @@ export interface SceneObject {
   mesh?: MeshData;
   /** set while the object is still a parametric shape (cleared once edited as a mesh) */
   prim?: { kind: PrimitiveKind; params: Record<string, number> };
+  /** set while the object is editable 3D text */
+  text?: import('./text').TextParams;
   smooth?: boolean;
   smoothAngle?: number;
   modifiers?: Modifier[];

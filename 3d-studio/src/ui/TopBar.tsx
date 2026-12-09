@@ -85,6 +85,7 @@ export function TopBar() {
   ];
   const addItems: Item[] = [
     ...(Object.keys(PRIMITIVES) as PrimitiveKind[]).map((k) => ({ label: PRIMITIVES[k].label, run: run(Ops.addPrimitive, { kind: k }) })),
+    { label: 'Text', run: run(Ops.addText, {}) },
     '-',
     { label: 'Point light', run: run(Ops.addLight, { type: 'point' }) },
     { label: 'Sun light', run: run(Ops.addLight, { type: 'sun' }) },
@@ -187,8 +188,9 @@ export function TopBar() {
       <Menu label="Help" items={helpItems} />
       <div className="tb-gap" />
       <div className="seg mode-seg" title="Tab switches modes">
-        <button className={mode === 'object' ? 'on' : ''} onClick={() => mode !== 'object' && A.toggleEditMode()}>Object</button>
-        <button className={mode === 'edit' ? 'on' : ''} disabled={!hasSel} onClick={() => mode !== 'edit' && A.toggleEditMode()}>Edit</button>
+        <button className={mode === 'object' ? 'on' : ''} onClick={() => A.setMode('object')}>Object</button>
+        <button className={mode === 'edit' ? 'on' : ''} disabled={!hasSel} onClick={() => A.setMode('edit')}>Edit</button>
+        <button className={mode === 'sculpt' ? 'on' : ''} disabled={!hasSel} onClick={() => A.setMode('sculpt')}>Sculpt</button>
       </div>
       {mode === 'edit' && (
         <div className="seg icon-seg">

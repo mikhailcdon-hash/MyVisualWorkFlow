@@ -245,3 +245,13 @@ kbd { background: var(--bg0); border: 1px solid var(--line2); border-radius: 4px
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--bg4); border-radius: 5px; border: 2px solid transparent; background-clip: padding-box; }
 ::-webkit-scrollbar-track { background: transparent; }
+
+textarea.text.area { resize: vertical; font: inherit; min-height: 44px; margin-bottom: 6px; display: block; }
+.lbl-unit { color: var(--text3); font-size: 10px; }
+.sculptbar { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); z-index: 6; display: flex; align-items: center; gap: 8px; background: rgba(31,35,41,.94); border: 1px solid var(--line2); border-radius: 9px; padding: 6px 10px; white-space: nowrap; box-shadow: 0 8px 24px rgba(0,0,0,.35); }
+.sculptbar label { color: var(--text2); }
+.sculptbar input[type=range] { width: 90px; accent-color: var(--accent); }
+.sculptbar .val { color: var(--text2); font-variant-numeric: tabular-nums; min-width: 34px; }
+.sculptbar .sep { width: 1px; height: 18px; background: var(--line2); }
+.sculptbar .btn { background: var(--bg3); border: 1px solid var(--line2); border-radius: 5px; padding: 4px 8px; }
+.sculptbar .btn:hover { border-color: var(--accent); }

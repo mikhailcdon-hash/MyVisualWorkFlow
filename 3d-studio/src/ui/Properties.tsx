@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { useApp, live, DocDraft } from '../core/store';
 import * as Ops from '../core/ops';
 import { PRIMITIVES } from '../core/primitives';
+import { TEXT_FONTS } from '../core/text';
 import { SceneObject, Material, Transform } from '../core/doc';
 import { Modifier, ModifierType, MODIFIER_LABELS } from '../core/modifiers';
 import { evaluated } from '../core/evaluate';
@@ -109,6 +110,7 @@ function ObjectTab() {
           <div className="hint">This shape stays editable here until you change it in Edit mode.</div>
         </Section>
       )}
+      {o.text && mode === 'object' && <TextSection o={o} />}
       {o.kind === 'mesh' && (
         <Section title="Shading">
           <Row label="Smooth">
@@ -139,6 +141,29 @@ function ObjectTab() {
         </Section>
       )}
     </>
+  );
+}
+
+function TextSection({ o }: { o: SceneObject }) {
+  const tp = o.text!;
+  const setP = (patch: Partial<typeof tp>, ph: Phase) => live(ph, Ops.setTextParams, { id: o.id, patch });
+  return (
+    <Section title="Text">
+      <textarea className="text area" value={tp.text} rows={2} onChange={(e) => setP({ text: e.target.value }, 'drag')} onKeyDown={(e) => e.stopPropagation()} />
+      <Row label="Font">
+        <Select value={tp.font} options={TEXT_FONTS.map((f) => ({ value: f, label: f }))} onChange={(v) => setP({ font: v }, 'set')} />
+      </Row>
+      <Row label="Style">
+        <div className="seg">
+          <button className={tp.bold ? 'on' : ''} onClick={() => setP({ bold: !tp.bold }, 'set')}><b>B</b></button>
+          <button className={tp.italic ? 'on' : ''} onClick={() => setP({ italic: !tp.italic }, 'set')}><i>I</i></button>
+        </div>
+      </Row>
+      <Row label="Size"><NumberField value={tp.size} unit="mm" min={1} step={1} onChange={(v, ph) => setP({ size: v }, ph)} /></Row>
+      <Row label="Depth"><NumberField value={tp.depth} unit="mm" min={0.2} step={0.5} onChange={(v, ph) => setP({ depth: v }, ph)} /></Row>
+      <Row label="Spacing"><NumberField value={tp.spacing} min={-0.2} max={2} step={0.02} precision={2} onChange={(v, ph) => setP({ spacing: v }, ph)} /></Row>
+      <div className="hint">Uses the fonts installed on this computer. Tip: make it a Hole and Combine to engrave text into a shape.</div>
+    </Section>
   );
 }
 

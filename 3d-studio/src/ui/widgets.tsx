@@ -95,10 +95,10 @@ export function Vec3Field(props: { value: [number, number, number]; onChange: (v
   };
   return (
     <div className="prop-row">
-      <label>{props.label}</label>
+      <label>{props.label}{props.unit && props.unit !== '×' ? <span className="lbl-unit"> {props.unit}</span> : null}</label>
       <div className="vec3">
         {(['x', 'y', 'z'] as const).map((a, i) => (
-          <NumberField key={a} axis={a} label={a.toUpperCase()} value={props.value[i]} onChange={set(i)} unit={props.unit} step={props.step} precision={props.precision} min={props.min} />
+          <NumberField key={a} axis={a} label={a.toUpperCase()} value={props.value[i]} onChange={set(i)} unit={props.unit === '×' ? '×' : undefined} step={props.step} precision={props.precision} min={props.min} title={props.unit ? `${a.toUpperCase()} in ${props.unit}. Drag to change, click to type (maths like 20+5 or 1in works)` : undefined} />
         ))}
       </div>
     </div>

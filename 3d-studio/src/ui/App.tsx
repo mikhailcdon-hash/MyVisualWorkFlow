@@ -3,7 +3,7 @@ import React, { useEffect, useRef } from 'react';
 import { Engine } from '../viewport/engine';
 import { useApp } from '../core/store';
 import { TopBar } from './TopBar';
-import { Toolbar, Library, Outliner, AdjustPanel, NavWidget, StatusBar } from './Panels';
+import { Toolbar, Library, Outliner, AdjustPanel, NavWidget, StatusBar, SculptBar } from './Panels';
 import { Properties } from './Properties';
 import { Dialogs } from './Dialogs';
 import { handleKey } from './shortcuts';
@@ -17,6 +17,7 @@ export function App() {
   useEffect(() => {
     const engine = new Engine(vpRef.current!);
     A.setEngine(engine);
+    import('../io/formats').then((formats) => { (window as any).__facet = { engine, store: useApp, formats }; });
     (window as any).__facet = { engine, store: useApp };
     seedWelcomeScene();
     window.addEventListener('keydown', handleKey);
@@ -68,6 +69,7 @@ export function App() {
         <div className="viewport" ref={vpRef}>
           <NavWidget />
           <AdjustPanel />
+          <SculptBar />
         </div>
         <div className="right">
           <Outliner />

@@ -10,7 +10,7 @@ import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
-import { useApp, AppState, EditSel, emptyEditSel } from '../core/store';
+import { useApp, AppState, EditSel, emptyEditSel, DocDraft as DocDraftCls } from '../core/store';
 import { Doc, SceneObject, Material } from '../core/doc';
 import { MeshData, triangulate, buildEdges, edgeKey, edgeFromKey, vget, transformMesh, bounds, faceCenter } from '../core/mesh';
 import { evaluated, evaluatedWorld } from '../core/evaluate';
@@ -19,6 +19,7 @@ import * as Ops from '../core/ops';
 import { CameraRig, NavMode } from './controls';
 import { createGrid, gridCellFor } from './grid';
 import { PrimitiveKind } from '../core/primitives';
+import { SculptSession } from './sculpt';
 
 (THREE.BufferGeometry.prototype as any).computeBoundsTree = computeBoundsTree;
 (THREE.BufferGeometry.prototype as any).disposeBoundsTree = disposeBoundsTree;
@@ -149,6 +150,12 @@ export class Engine {
     const helper = this.gizmo.getHelper();
     helper.name = '__gizmo';
     this.scene.add(helper);
+    // remove the free-move centre handle: pressing on the object itself slides it
+    // along the workplane instead (more predictable than moving in screen space)
+    const gz = (this.gizmo as any)._gizmo;
+    for (const group of [gz.gizmo.translate, gz.picker.translate]) {
+      for (const c of [...group.children]) if (c.name === 'XYZ') group.remove(c);
+    }
     this.gizmo.addEventListener('mouseDown', () => this.onGizmoStart());
     this.gizmo.addEventListener('objectChange', () => this.onGizmoChange());
     this.gizmo.addEventListener('mouseUp', () => this.onGizmoEnd());
@@ -271,6 +278,7 @@ export class Engine {
       this.syncBed(s);
     }
     if (!prev || prev.measure !== s.measure) this.syncMeasure(s);
+    if (!prev || prev.doc !== s.doc || prev.mode !== s.mode || prev.active !== s.active || prev.shading !== s.shading) this.syncSculpt(s);
     this.invalidate();
   }
 
@@ -376,9 +384,11 @@ export class Engine {
         }
         e.mesh.material = this.matFor(doc, o, s.shading);
         e.mesh.castShadow = !o.hole;
+        e.mesh.visible = !(s.mode === 'sculpt' && s.active === id);
         const isSel = selected.has(id);
         const isEditing = s.mode === 'edit' && s.active === id;
-        if ((isSel || o.hole) && !isEditing) {
+        const isHover = this.hoverId === id && !isSel && s.mode === 'object';
+        if ((isSel || o.hole || isHover) && !isEditing) {
           if (!e.outline) {
             const eg = new THREE.EdgesGeometry(e.mesh.geometry, 25);
             e.outline = new THREE.LineSegments(eg, new THREE.LineBasicMaterial({ color: SELECT_COLOR, transparent: true, depthTest: true }));
@@ -387,8 +397,8 @@ export class Engine {
             e.obj.add(e.outline);
           }
           const lm = e.outline.material as THREE.LineBasicMaterial;
-          lm.color.copy(isSel ? (s.active === id ? ACTIVE_COLOR : SELECT_COLOR) : new THREE.Color('#aab4c2'));
-          lm.opacity = isSel ? 1 : 0.5;
+          lm.color.copy(isSel ? (s.active === id ? ACTIVE_COLOR : SELECT_COLOR) : isHover ? new THREE.Color('#9cc2ff') : new THREE.Color('#aab4c2'));
+          lm.opacity = isSel ? 1 : isHover ? 0.8 : 0.5;
           e.outline.visible = true;
         } else if (e.outline) e.outline.visible = false;
       }
@@ -625,7 +635,7 @@ export class Engine {
   private syncGizmo(s: AppState) {
     const tool = s.tool;
     const show = (() => {
-      if (tool === 'select' || tool === 'measure') return false;
+      if (tool === 'select' || tool === 'measure' || s.mode === 'sculpt') return false;
       if (s.mode === 'edit') {
         const o = s.active ? s.doc.objects[s.active] : null;
         return !!o?.mesh && Ops.selVerts(o.mesh, s.editSel, s.selMode).length > 0;
@@ -793,15 +803,100 @@ export class Engine {
         : null;
     this.dragStart = { x: e.clientX, y: e.clientY, button: e.button, nav, moved: false, shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey || e.metaKey };
     if (nav) this.canvas.setPointerCapture(e.pointerId);
-    void s;
+    if (!nav && e.button === 0 && s.mode === 'sculpt') { this.strokeStart(e); return; }
+    // pressing on an object (object mode) prepares a drag along the workplane
+    this.planeDrag = null;
+    if (!nav && e.button === 0 && s.mode === 'object' && s.tool !== 'measure') {
+      const hit = this.pickObject(this.rayFrom(e));
+      if (hit) {
+        let id = hit.id;
+        let o = s.doc.objects[id];
+        while (o?.parent && s.doc.objects[o.parent]?.kind === 'group') { id = o.parent; o = s.doc.objects[id]; }
+        if (o && !o.locked) this.planeDrag = { id, z: hit.point.z, start: hit.point.clone(), worlds: new Map(), active: false };
+      }
+    }
   };
+
+  private planeDrag: { id: string; z: number; start: THREE.Vector3; worlds: Map<string, THREE.Matrix4>; active: boolean; delta?: THREE.Vector3 } | null = null;
+
+  private planePoint(e: { clientX: number; clientY: number }, z: number): THREE.Vector3 | null {
+    const rc = this.rayFrom(e);
+    const p = new THREE.Vector3();
+    return rc.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -z), p) ? p : null;
+  }
+
+  private updatePlaneDrag(e: PointerEvent) {
+    const pd = this.planeDrag!;
+    const s = useApp.getState();
+    if (!pd.active) {
+      // start: make sure the grabbed object is selected
+      if (!s.selected.includes(pd.id)) s.select([pd.id], this.dragStart?.shift || this.dragStart?.ctrl);
+      const sel = useApp.getState().selected;
+      for (const id of sel) {
+        const o = s.doc.objects[id];
+        if (o && !o.locked && !(o.parent && sel.includes(o.parent))) pd.worlds.set(id, worldMatrix(s.doc, id));
+      }
+      pd.active = true;
+      this.gizmo.getHelper().visible = false;
+    }
+    const p = this.planePoint(e, pd.z);
+    if (!p) return;
+    const d = p.sub(pd.start);
+    d.z = 0;
+    const snap = s.snapOn ? s.doc.settings.snap : 0;
+    if (snap > 0) { d.x = Math.round(d.x / snap) * snap; d.y = Math.round(d.y / snap) * snap; }
+    // Shift locks to the main axis of motion
+    if (e.shiftKey) { if (Math.abs(d.x) > Math.abs(d.y)) d.y = 0; else d.x = 0; }
+    pd.delta = d;
+    const T = new THREE.Matrix4().makeTranslation(d.x, d.y, 0);
+    for (const [id, w] of pd.worlds) {
+      const en = this.entries.get(id);
+      if (!en) continue;
+      const parentW = en.obj.parent ? en.obj.parent.matrixWorld : new THREE.Matrix4();
+      en.obj.matrix.copy(parentW.clone().invert().multiply(T.clone().multiply(w)));
+      en.obj.matrixWorldNeedsUpdate = true;
+    }
+    this.root.updateMatrixWorld(true);
+    useApp.getState().set({ message: `Move  X ${d.x.toFixed(2)}  Y ${d.y.toFixed(2)} mm  (Shift: lock axis)`, messageAt: Date.now() });
+    this.invalidate();
+  }
+
+  private endPlaneDrag() {
+    const pd = this.planeDrag;
+    this.planeDrag = null;
+    if (!pd?.active) return;
+    const s = useApp.getState();
+    const d = pd.delta ?? new THREE.Vector3();
+    if (d.lengthSq() < 1e-12) { this.syncScene(s); this.syncGizmo(s); return; }
+    const T = new THREE.Matrix4().makeTranslation(d.x, d.y, 0);
+    const ids: string[] = [], ts: any[] = [];
+    for (const [id, w] of pd.worlds) { ids.push(id); ts.push(setWorld(s.doc, s.doc.objects[id], T.clone().multiply(w))); }
+    s.runOp({ ...Ops.setTransform, label: 'Move' }, { ids, t: ts });
+  }
 
   private onPointerMove = (e: PointerEvent) => {
     const d = this.dragStart;
     const s = useApp.getState();
+    if (s.mode === 'sculpt' && e.target === this.canvas || this.stroke) { this.sculptMove(e); if (this.stroke) return; }
     if (!d) {
       // hover feedback for the loop cut tool in edit mode
       if (s.mode === 'edit' && this.loopCutArmed && e.target === this.canvas) this.updateHoverEdge(e);
+      if (s.mode === 'object' && e.target === this.canvas && !(this.gizmo as any).dragging) {
+        const now = performance.now();
+        if (now - this.lastHoverPick > 40) {
+          this.lastHoverPick = now;
+          const hit = this.pickObject(this.rayFrom(e));
+          let id = hit?.id ?? null;
+          let o = id ? s.doc.objects[id] : null;
+          while (o?.parent && s.doc.objects[o.parent]?.kind === 'group') { id = o.parent; o = s.doc.objects[id]; }
+          if (id !== this.hoverId) {
+            this.hoverId = id;
+            this.canvas.style.cursor = id && !o?.locked ? 'move' : '';
+            this.syncScene(s);
+            this.invalidate();
+          }
+        }
+      }
       return;
     }
     const dx = e.clientX - d.x, dy = e.clientY - d.y;
@@ -818,6 +913,7 @@ export class Engine {
       this.invalidate();
       return;
     }
+    if (d.button === 0 && this.planeDrag) { this.updatePlaneDrag(e); return; }
     if (d.button === 0) {
       // rubber-band selection
       const r = this.canvas.getBoundingClientRect();
@@ -836,6 +932,9 @@ export class Engine {
     if (!d) return;
     if (d.nav) return;
     if (d.button !== 0) return;
+    if (this.planeDrag?.active) { this.endPlaneDrag(); return; }
+    if (this.stroke) { this.strokeEnd(); return; }
+    this.planeDrag = null;
     if (!d.moved) this.click(e, d.shift || d.ctrl, d.alt);
     else this.boxSelect(d.x, d.y, e.clientX, e.clientY, d.shift || d.ctrl);
     void s;
@@ -903,6 +1002,7 @@ export class Engine {
 
   private click(e: PointerEvent, additive: boolean, alt: boolean) {
     const s = useApp.getState();
+    if (s.mode === 'sculpt') return;
     const rc = this.rayFrom(e);
     if (s.tool === 'measure') { this.measureClick(rc); return; }
     if (s.mode === 'edit') { this.editClick(e, rc, additive, alt); return; }
@@ -975,6 +1075,8 @@ export class Engine {
   }
 
   loopCutArmed = false;
+  private hoverId: string | null = null;
+  private lastHoverPick = 0;
   private updateHoverEdge(e: PointerEvent) {
     const s = useApp.getState();
     const edge = this.nearestEdge(e, 14);
@@ -1056,6 +1158,7 @@ export class Engine {
 
   private boxSelect(x0: number, y0: number, x1: number, y1: number, additive: boolean) {
     const s = useApp.getState();
+    if (s.mode === 'sculpt') return;
     const r = this.canvas.getBoundingClientRect();
     const rect = new THREE.Box2(
       new THREE.Vector2(Math.min(x0, x1) - r.left, Math.min(y0, y1) - r.top),
@@ -1110,11 +1213,12 @@ export class Engine {
 
   // drag & drop of library shapes
   private onDrop = (e: DragEvent) => {
-    const kind = e.dataTransfer?.getData('application/x-facet-shape') as PrimitiveKind;
+    const kind = e.dataTransfer?.getData('application/x-facet-shape') as PrimitiveKind | 'text';
     if (!kind) return;
     e.preventDefault();
     const at = this.dropPoint(e);
-    useApp.getState().runOp(Ops.addPrimitive, { kind, at: [at.x, at.y, at.z] });
+    if (kind === 'text') useApp.getState().runOp(Ops.addText, { at: [at.x, at.y, at.z] });
+    else useApp.getState().runOp(Ops.addPrimitive, { kind, at: [at.x, at.y, at.z] });
   };
 
   dropPoint(e: { clientX: number; clientY: number }): THREE.Vector3 {
@@ -1177,6 +1281,187 @@ export class Engine {
       m.position.copy(p); m.renderOrder = 21; return m;
     };
     this.measureGroup.add(line, dot(a), dot(b));
+  }
+
+  // ------------------------------------------------------------ sculpting
+
+  private sculpt: { id: string; session: SculptSession; mesh: THREE.Mesh; src: MeshData } | null = null;
+  private brushRing: THREE.LineLoop | null = null;
+  private stroke: { last: THREE.Vector2; grabPlane?: THREE.Plane; grabStart?: THREE.Vector3; changed: boolean; dabs: number } | null = null;
+
+  private syncSculpt(s: AppState) {
+    const o = s.mode === 'sculpt' && s.active ? s.doc.objects[s.active] : null;
+    if (!o?.mesh) {
+      if (this.sculpt) { this.sculpt.mesh.parent?.remove(this.sculpt.mesh); this.sculpt.mesh.geometry.dispose(); this.sculpt = null; }
+      if (this.brushRing) this.brushRing.visible = false;
+      return;
+    }
+    if (this.sculpt && this.sculpt.id === o.id && this.sculpt.src === o.mesh) {
+      this.sculpt.mesh.material = this.matFor(s.doc, o, s.shading === 'wire' ? 'solid' : s.shading);
+      return;
+    }
+    if (this.sculpt) { this.sculpt.mesh.parent?.remove(this.sculpt.mesh); this.sculpt.mesh.geometry.dispose(); }
+    const session = new SculptSession(o.mesh);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(session.v), 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(session.normals, 3));
+    g.setIndex(new THREE.BufferAttribute(session.tris, 1));
+    (g as any).computeBoundsTree();
+    const mesh = new THREE.Mesh(g, this.matFor(s.doc, o, s.shading === 'wire' ? 'solid' : s.shading));
+    mesh.matrixAutoUpdate = false;
+    mesh.matrix.copy(worldMatrix(s.doc, o.id));
+    mesh.matrixWorldNeedsUpdate = true;
+    mesh.castShadow = true;
+    this.scene.add(mesh);
+    this.sculpt = { id: o.id, session, mesh, src: o.mesh };
+    if (!this.brushRing) {
+      const pts: THREE.Vector3[] = [];
+      for (let i = 0; i < 48; i++) { const a = (i / 48) * Math.PI * 2; pts.push(new THREE.Vector3(Math.cos(a), Math.sin(a), 0)); }
+      this.brushRing = new THREE.LineLoop(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: '#ffffff', depthTest: false, transparent: true, opacity: 0.85 }));
+      this.brushRing.renderOrder = 30;
+      this.brushRing.raycast = () => {};
+      this.scene.add(this.brushRing);
+    }
+  }
+
+  /** Hit point on the sculpt mesh (world) with its normal, or null. */
+  private sculptHit(e: { clientX: number; clientY: number }) {
+    if (!this.sculpt) return null;
+    this.sculpt.mesh.updateMatrixWorld(true);
+    const hits = this.rayFrom(e).intersectObject(this.sculpt.mesh, false);
+    if (!hits.length) return null;
+    const h = hits[0];
+    const n = h.face ? h.face.normal.clone().transformDirection(this.sculpt.mesh.matrixWorld) : new THREE.Vector3(0, 0, 1);
+    return { point: h.point, normal: n, distance: h.distance };
+  }
+
+  private worldPerPixel(point: THREE.Vector3): number {
+    const v = this.views[this.activeView];
+    const cam = v.rig.camera as any;
+    if (cam.isOrthographicCamera) return (cam.top - cam.bottom) / cam.zoom / v.h;
+    const d = point.distanceTo(cam.position);
+    return (2 * d * Math.tan(THREE.MathUtils.degToRad(cam.fov / 2))) / v.h;
+  }
+
+  private brushWorldRadius(point: THREE.Vector3) {
+    return useApp.getState().brush.radius * this.worldPerPixel(point);
+  }
+
+  private toLocal(p: THREE.Vector3): [number, number, number] {
+    const inv = this.sculpt!.mesh.matrixWorld.clone().invert();
+    const q = p.clone().applyMatrix4(inv);
+    return [q.x, q.y, q.z];
+  }
+
+  private localRadius(r: number) {
+    // assume roughly uniform scale
+    const s = new THREE.Vector3().setFromMatrixScale(this.sculpt!.mesh.matrixWorld);
+    return r / ((Math.abs(s.x) + Math.abs(s.y) + Math.abs(s.z)) / 3 || 1);
+  }
+
+  private strokeStart(e: PointerEvent) {
+    const hit = this.sculptHit(e);
+    if (!hit || !this.sculpt) return;
+    this.canvas.setPointerCapture(e.pointerId);
+    const b = this.effectiveBrush(e);
+    const r = this.localRadius(this.brushWorldRadius(hit.point));
+    this.sculpt.session.rebuildGrid(r);
+    this.stroke = { last: new THREE.Vector2(e.clientX, e.clientY), changed: false, dabs: 0 };
+    if (b.type === 'grab') {
+      const camDir = new THREE.Vector3(); this.views[this.activeView].rig.camera.getWorldDirection(camDir);
+      this.stroke.grabPlane = new THREE.Plane().setFromNormalAndCoplanarPoint(camDir, hit.point);
+      this.stroke.grabStart = hit.point.clone();
+      this.sculpt.session.grabStart(this.toLocal(hit.point), r, b.symmetryX);
+    } else {
+      this.sculpt.session.dab(b, this.toLocal(hit.point), r);
+      this.stroke.changed = true;
+      this.refreshSculptMesh();
+    }
+  }
+
+  private effectiveBrush(e: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) {
+    const b = { ...useApp.getState().brush };
+    if (e.shiftKey) b.type = 'smooth';
+    if (e.ctrlKey || e.metaKey) b.invert = !b.invert;
+    return b;
+  }
+
+  private sculptMove(e: PointerEvent) {
+    if (!this.sculpt) return;
+    const hit = this.sculptHit(e);
+    // brush cursor
+    if (this.brushRing) {
+      if (hit) {
+        const r = this.brushWorldRadius(hit.point);
+        this.brushRing.position.copy(hit.point).addScaledVector(hit.normal, 0.05);
+        this.brushRing.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), hit.normal);
+        this.brushRing.scale.setScalar(r);
+        this.brushRing.visible = true;
+        const b = this.effectiveBrush(e);
+        (this.brushRing.material as THREE.LineBasicMaterial).color.set(b.type === 'smooth' ? '#9cc2ff' : b.invert ? '#ff8a7a' : '#ffffff');
+      } else this.brushRing.visible = false;
+      this.invalidate();
+    }
+    const st = this.stroke;
+    if (!st) return;
+    const b = this.effectiveBrush(e);
+    if (b.type === 'grab' && st.grabPlane && st.grabStart) {
+      const p = new THREE.Vector3();
+      if (!this.rayFrom(e).ray.intersectPlane(st.grabPlane, p)) return;
+      const inv = this.sculpt.mesh.matrixWorld.clone().invert();
+      const a = st.grabStart.clone().applyMatrix4(inv), c = p.applyMatrix4(inv);
+      this.sculpt.session.grabMove([c.x - a.x, c.y - a.y, c.z - a.z]);
+      st.changed = true;
+      this.refreshSculptMesh();
+      return;
+    }
+    const cur = new THREE.Vector2(e.clientX, e.clientY);
+    const spacing = Math.max(2, useApp.getState().brush.radius * 0.15);
+    const dist = cur.distanceTo(st.last);
+    if (dist < spacing || !hit) return;
+    // fill the gap with evenly spaced dabs
+    const steps = Math.min(8, Math.floor(dist / spacing));
+    const r = this.localRadius(this.brushWorldRadius(hit.point));
+    for (let i = 1; i <= steps; i++) {
+      const q = st.last.clone().lerp(cur, i / steps);
+      const h = i === steps ? hit : this.sculptHit({ clientX: q.x, clientY: q.y });
+      if (h) this.sculpt.session.dab(b, this.toLocal(h.point), r);
+    }
+    st.last = cur;
+    st.changed = true;
+    st.dabs++;
+    if (st.dabs % 6 === 0) this.sculpt.session.rebuildGrid(r);
+    this.refreshSculptMesh();
+  }
+
+  private refreshSculptMesh() {
+    const sc = this.sculpt!;
+    sc.session.computeNormals();
+    const pos = sc.mesh.geometry.getAttribute('position') as THREE.BufferAttribute;
+    (pos.array as Float32Array).set(sc.session.v);
+    pos.needsUpdate = true;
+    (sc.mesh.geometry.getAttribute('normal') as THREE.BufferAttribute).needsUpdate = true;
+    sc.mesh.geometry.computeBoundingSphere();
+    (sc.mesh.geometry as any).boundsTree?.refit();
+    this.invalidate();
+  }
+
+  private strokeEnd() {
+    const st = this.stroke;
+    this.stroke = null;
+    if (!st?.changed || !this.sculpt) return;
+    const sc = this.sculpt;
+    const mesh = sc.session.toMesh();
+    sc.src = mesh; // keep the session (no rebuild) when the doc updates with this mesh
+    useApp.getState().runOp({
+      label: 'Sculpt stroke',
+      apply: (doc) => {
+        if (!doc.objects[sc.id]) return null;
+        const d = new DocDraftCls(doc);
+        d.setMesh(sc.id, mesh);
+        return { doc: d.doc };
+      },
+    }, {});
   }
 
   // ------------------------------------------------------------ public helpers
@@ -1371,6 +1656,17 @@ export function enterEditMode() {
   if (!o?.mesh) { s.toast('Only mesh objects can be edited'); return; }
   s.set({ mode: 'edit', active: id, selected: [id], editSel: emptyEditSel(), lastOp: null });
   if (o.prim) s.toast('Editing the mesh: the shape stops being parametric once you change it');
+}
+
+export function enterSculptMode() {
+  const s = useApp.getState();
+  const id = s.active ?? s.selected[s.selected.length - 1];
+  if (!id) { s.toast('Select a mesh to sculpt'); return; }
+  const o = s.doc.objects[id];
+  if (!o?.mesh) { s.toast('Only mesh objects can be sculpted'); return; }
+  s.set({ mode: 'sculpt', active: id, selected: [id], editSel: emptyEditSel(), lastOp: null });
+  const n = o.mesh.v.length / 3;
+  if (n < 2000) s.toast(`This mesh has only ${n} vertices: use "Add detail" in the sculpt bar for smoother sculpting`);
 }
 
 export function exitEditMode() {

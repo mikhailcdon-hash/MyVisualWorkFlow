@@ -16,6 +16,7 @@ import { csg, BoolOp } from './csg';
 import { evaluated, evaluatedWorld } from './evaluate';
 import { worldMatrix, setWorld, localMatrix, decompose } from './xform';
 import { defaultModifier, ModifierType } from './modifiers';
+import { textMesh, TextParams } from './text';
 
 export const uid = (prefix = 'o') => `${prefix}_${nanoid(8)}`;
 
@@ -97,6 +98,39 @@ export const setPrimParams: OpDef<{ id: string; params: Record<string, number> }
     const p = { ...o.prim.params, ...params };
     w.prim = { kind: o.prim.kind, params: p };
     w.mesh = buildPrimitive(o.prim.kind, p);
+    return { doc: d.doc };
+  },
+};
+
+export const addText: OpDef<{ text?: string; at?: Vec3 }> = {
+  label: 'Add text',
+  apply: (doc, { text, at }) => {
+    const d = new DocDraft(doc);
+    const tp: TextParams = { text: text ?? 'Hello', font: 'Helvetica', bold: true, italic: false, size: 20, depth: 5, spacing: 0 };
+    const mesh = textMesh(tp);
+    const t = identity();
+    t.p = at ? [at[0], at[1], at[2] + tp.depth / 2] : freeSpot(doc, mesh, tp.depth / 2);
+    const o = meshObject(uniqueName(doc, 'Text'), mesh, t);
+    o.text = tp;
+    o.material = colorMaterial(d, Object.keys(doc.objects).length);
+    d.add(o);
+    return sel({ doc: d.doc }, [o.id]);
+  },
+};
+
+export const setTextParams: OpDef<{ id: string; patch: Partial<TextParams> }> = {
+  label: 'Edit text',
+  apply: (doc, { id, patch }) => {
+    const o = doc.objects[id];
+    if (!o?.text) return null;
+    const d = new DocDraft(doc);
+    const w = d.obj(id);
+    const tp = { ...o.text, ...patch };
+    const oldDepth = o.text.depth;
+    w.text = tp;
+    w.mesh = textMesh(tp);
+    // keep the bottom resting where it was when the depth changes
+    if (tp.depth !== oldDepth) w.t = { ...w.t, p: [w.t.p[0], w.t.p[1], w.t.p[2] + (tp.depth - oldDepth) / 2] };
     return { doc: d.doc };
   },
 };

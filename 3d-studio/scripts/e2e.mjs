@@ -93,6 +93,93 @@ try {
   await shot('07-modifier');
   check(await S(() => { const s = window.__facet.store.getState(); return s.doc.objects[s.active].modifiers.length === 1; }), 'modifier added');
 
+  // real mouse: drag the gizmo's X arrow
+  await S(() => { const s = window.__facet.store.getState(); s.set({ tool: 'move', shading: 'solid' }); });
+  await page.waitForTimeout(300);
+  const g = await S(() => {
+    const e = window.__facet.engine;
+    const r = e.canvas.getBoundingClientRect();
+    const p0 = e.projectToScreen(e.pivot.position.clone());
+    // find a point along +X that is ~60px away on screen
+    let k = 1, p1 = p0;
+    for (; k < 1000; k *= 1.2) { p1 = e.projectToScreen(e.pivot.position.clone().add({ x: k, y: 0, z: 0, isVector3: true })); if (Math.hypot(p1.x - p0.x, p1.y - p0.y) > 60) break; }
+    return { x0: r.left + p0.x, y0: r.top + p0.y, x1: r.left + p1.x, y1: r.top + p1.y, before: window.__facet.store.getState().doc.objects[window.__facet.store.getState().active].t.p[0] };
+  });
+  await page.mouse.move(g.x1, g.y1);
+  await page.waitForTimeout(100);
+  await page.mouse.down();
+  await page.mouse.move(g.x1 + (g.x1 - g.x0), g.y1 + (g.y1 - g.y0), { steps: 8 });
+  await page.mouse.up();
+  const afterX = await S(() => { const s = window.__facet.store.getState(); return s.doc.objects[s.active].t.p[0]; });
+  check(afterX > g.before + 1 && Math.abs(afterX - Math.round(afterX)) < 1e-6, `gizmo drag moves along X with snapping (${g.before} -> ${afterX})`);
+  check(await S(() => window.__facet.store.getState().history.at(-1).label === 'Move'), 'gizmo drag is one undo step');
+
+  // real mouse: click empty space deselects, click the object selects it again
+  const obj = await S(() => { const e = window.__facet.engine; const r = e.canvas.getBoundingClientRect(); const p = e.projectToScreen(e.pivot.position.clone()); return { x: r.left + p.x, y: r.top + p.y, id: window.__facet.store.getState().active }; });
+  await page.mouse.click(300, 850);
+  check(await S(() => window.__facet.store.getState().selected.length === 0), 'click on empty space deselects');
+  await page.mouse.click(obj.x, obj.y);
+  check(await S((id) => window.__facet.store.getState().selected[0] === id, obj.id), 'click on object selects it');
+  // drag the object itself along the workplane
+  const beforeDrag = await S(() => { const s = window.__facet.store.getState(); return [...s.doc.objects[s.active].t.p]; });
+  await page.mouse.move(obj.x, obj.y); await page.mouse.down(); await page.mouse.move(obj.x + 120, obj.y + 10, { steps: 6 }); await page.mouse.up();
+  const afterDrag = await S(() => { const s = window.__facet.store.getState(); return [...s.doc.objects[s.active].t.p]; });
+  check(Math.hypot(afterDrag[0] - beforeDrag[0], afterDrag[1] - beforeDrag[1]) > 5 && Math.abs(afterDrag[2] - beforeDrag[2]) < 1e-6, `dragging an object slides it on the workplane (${beforeDrag.map(Math.round)} -> ${afterDrag.map(Math.round)})`);
+  // box select everything
+  await page.mouse.move(250, 70); await page.mouse.down(); await page.mouse.move(1270, 920, { steps: 5 }); await page.mouse.up();
+  check(await S(() => window.__facet.store.getState().selected.length >= 3), 'box select picks several objects');
+
+  // file formats round trip inside the page (3MF needs the browser's XML parser)
+  const rt = await S(async () => {
+    const { formats, store } = window.__facet;
+    const doc = store.getState().doc;
+    const out = {};
+    for (const fmt of ['stl', 'obj', '3mf', 'glb', 'ply']) {
+      const { data } = await formats.exportScene(doc, null, fmt);
+      const buf = typeof data === 'string' ? new TextEncoder().encode(data).buffer : data instanceof Uint8Array ? data.slice().buffer : data;
+      const res = await formats.importFile('x.' + fmt, buf);
+      out[fmt] = res.objects.length;
+    }
+    const text = formats.serializeProject(doc);
+    const back = formats.parseProject(text);
+    out.project = Object.keys(back.objects).length === Object.keys(doc.objects).length;
+    return out;
+  });
+  check(rt.stl >= 1 && rt.obj >= 3 && rt['3mf'] >= 3 && rt.glb >= 3 && rt.ply >= 1 && rt.project, `export/import round trip ${JSON.stringify(rt)}`);
+
+  // sculpting: add a sphere, sculpt a stroke across it
+  await page.keyboard.press('Escape');
+  await page.click('.shape:has-text("Geo Sphere")');
+  await S(() => window.__facet.engine.frameSelection());
+  await page.click('.mode-seg button:has-text("Sculpt")');
+  check(await S(() => window.__facet.store.getState().mode === 'sculpt'), 'sculpt mode on');
+  const before = await S(() => { const s = window.__facet.store.getState(); return { v: s.doc.objects[s.active].mesh.v.slice(), h: s.history.length }; });
+  const c = await S(() => { const e = window.__facet.engine; const r = e.canvas.getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; });
+  await page.mouse.move(c.x - 60, c.y); await page.mouse.down(); await page.mouse.move(c.x + 60, c.y, { steps: 12 }); await page.mouse.up();
+  const after2 = await S(() => { const s = window.__facet.store.getState(); return { v: s.doc.objects[s.active].mesh.v, h: s.history.length, label: s.history.at(-1).label }; });
+  let moved = 0; for (let i = 0; i < before.v.length; i++) if (Math.abs(before.v[i] - after2.v[i]) > 1e-6) moved++;
+  check(moved > 3 && after2.h === before.h + 1 && after2.label === 'Sculpt stroke', `sculpt stroke deforms the mesh as one undo step (${moved} coords moved)`);
+  await shot('06b-sculpt');
+  await page.click('.sculptbar button:has-text("Add detail")');
+  check(await S(() => { const s = window.__facet.store.getState(); return s.doc.objects[s.active].mesh.v.length > 642 * 3; }), 'add detail subdivides');
+  await page.keyboard.press('Tab');
+  check(await S(() => window.__facet.store.getState().mode === 'object'), 'Tab leaves sculpt mode');
+
+  // 3D text
+  await page.click('.shape:has-text("Text")');
+  const txt = await S(() => {
+    const s = window.__facet.store.getState();
+    const o = s.doc.objects[s.active];
+    const m = o.mesh;
+    const cnt = new Map();
+    for (const f of m.f) for (let i = 0; i < f.length; i++) { const a = f[i], b = f[(i + 1) % f.length]; const k = a < b ? a + '_' + b : b + '_' + a; cnt.set(k, (cnt.get(k) || 0) + 1); }
+    let open = 0; for (const c of cnt.values()) if (c !== 2) open++;
+    return { faces: m.f.length, open, hasText: !!o.text };
+  });
+  check(txt.hasText && txt.faces > 50 && txt.open === 0, `text makes a closed mesh (${txt.faces} faces, ${txt.open} open edges)`);
+  await page.fill('textarea.text.area', 'Facet 3D');
+  await shot('07b-text');
+
   // shading modes + quad view
   await S(() => window.__facet.store.getState().set({ shading: 'material' }));
   await shot('08-material');
