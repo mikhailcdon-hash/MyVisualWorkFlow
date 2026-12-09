@@ -4,7 +4,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore, withLinked } from '../store';
 import type { Clip, MediaItem, Project, Track } from '../types';
-import { clearRange, clipEnd, defaultGrade, formatTC, projectDuration, snapFrame, snapTime } from '../model';
+import { clearRange, clipEnd, defaultGrade, keyframeTimes, shiftKeyframes, formatTC, projectDuration, snapFrame, snapTime } from '../model';
 import { mediaUrl } from '../api';
 import { Icon, IconButton } from './ui';
 
@@ -251,8 +251,9 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
           if (!partnerIds.has(x.id)) return x;
           if (drag.edge === 'l') {
             if (Math.abs(x.start - c.start) > 1e-3) return x;
-            if (drag.ripple) return { ...x, in: Math.max(0, x.in + delta * x.speed), duration: x.duration - delta };
-            return { ...x, start: x.start + delta, in: Math.max(0, x.in + delta * x.speed), duration: x.duration - delta };
+            const keyframes = shiftKeyframes(x, delta);
+            if (drag.ripple) return { ...x, in: Math.max(0, x.in + delta * x.speed), duration: x.duration - delta, keyframes };
+            return { ...x, start: x.start + delta, in: Math.max(0, x.in + delta * x.speed), duration: x.duration - delta, keyframes };
           }
           if (Math.abs(clipEnd(x) - clipEnd(c)) > 1e-3) return x;
           return { ...x, duration: x.duration + delta };
@@ -442,6 +443,7 @@ function ClipView({ clip: c, row, zoom, scrollX, viewW, selected, media, wave }:
       )}
       {(c.fadeIn > 0 || selected) && <FadeShape dur={c.fadeIn} zoom={zoom} side="in" />}
       {(c.fadeOut > 0 || selected) && <FadeShape dur={c.fadeOut} zoom={zoom} side="out" />}
+      {c.keyframes && keyframeTimes(c).map((kt) => <div key={kt} className="clip-kf" style={{ left: (kt - c.start) * zoom - 4 }} />)}
       {w > 18 && <div data-edge="l" className="clip-edge l" style={{ width: EDGE_PX }} />}
       {w > 18 && <div data-edge="r" className="clip-edge r" style={{ width: EDGE_PX }} />}
     </div>

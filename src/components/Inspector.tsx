@@ -2,8 +2,8 @@
 // audio, title text, transition) or the project settings when nothing is selected.
 import React from 'react';
 import { useStore } from '../store';
-import type { Clip, TitleData, Transform, TransitionType } from '../types';
-import { formatTC, fromDb, toDb } from '../model';
+import type { Clip, KeyProp, TitleData, Transform, TransitionType } from '../types';
+import { baseValue, formatTC, fromDb, keyframeTimes, kfValueAt, removeKeyframe, setKeyframe, snapFrame, toDb } from '../model';
 import { Section, Select, Slider, Toggle } from './ui';
 import { changeSpeed } from './Timeline';
 
@@ -80,10 +80,11 @@ function ClipInspector({ clip: c, count, audioPartner }: { clip: Clip; count: nu
       )}
       {isVisual && c.kind !== 'adjustment' && (
         <Section title="Transform">
-          <Slider label="Zoom" value={c.transform.scale} min={0.05} max={5} step={0.01} def={1} format={(v) => `${(v * 100).toFixed(0)}%`} onChange={(v, l) => tf({ scale: v }, l)} />
-          <Slider label="Position X" value={c.transform.x} min={-p.width} max={p.width} step={1} def={0} onChange={(v, l) => tf({ x: v }, l)} />
-          <Slider label="Position Y" value={c.transform.y} min={-p.height} max={p.height} step={1} def={0} onChange={(v, l) => tf({ y: v }, l)} />
-          <Slider label="Rotation" value={c.transform.rotation} min={-180} max={180} step={0.1} def={0} unit="°" onChange={(v, l) => tf({ rotation: v }, l)} />
+          <KeyframeNav clip={c} />
+          <KFSlider clip={c} prop="scale" label="Zoom" min={0.05} max={5} step={0.01} def={1} format={(v) => `${(v * 100).toFixed(0)}%`} />
+          <KFSlider clip={c} prop="x" label="Position X" min={-p.width} max={p.width} step={1} def={0} />
+          <KFSlider clip={c} prop="y" label="Position Y" min={-p.height} max={p.height} step={1} def={0} />
+          <KFSlider clip={c} prop="rotation" label="Rotation" min={-180} max={180} step={0.1} def={0} unit="°" />
           <div className="toggle-pair">
             <Toggle label="Flip H" value={c.transform.flipH} onChange={(v) => tf({ flipH: v })} />
             <Toggle label="Flip V" value={c.transform.flipV} onChange={(v) => tf({ flipV: v })} />
@@ -102,7 +103,7 @@ function ClipInspector({ clip: c, count, audioPartner }: { clip: Clip; count: nu
       )}
       {isVisual && (
         <Section title="Composite">
-          <Slider label="Opacity" value={c.transform.opacity} min={0} max={1} step={0.01} def={1} format={(v) => `${Math.round(v * 100)}%`} onChange={(v, l) => tf({ opacity: v }, l)} />
+          <KFSlider clip={c} prop="opacity" label="Opacity" min={0} max={1} step={0.01} def={1} format={(v) => `${Math.round(v * 100)}%`} />
           <Select label="Blend" value={c.blend} options={[{ value: 'normal', label: 'Normal' }, { value: 'add', label: 'Add' }, { value: 'screen', label: 'Screen' }, { value: 'multiply', label: 'Multiply' }]} onChange={(v) => upd({ blend: v })} />
           <Slider label="Fade in" value={c.fadeIn} min={0} max={Math.min(10, c.duration / 2)} step={1 / p.fps} def={0} unit="s" onChange={(v, l) => upd({ fadeIn: v }, l)} />
           <Slider label="Fade out" value={c.fadeOut} min={0} max={Math.min(10, c.duration / 2)} step={1 / p.fps} def={0} unit="s" onChange={(v, l) => upd({ fadeOut: v }, l)} />
@@ -127,7 +128,9 @@ function AudioSection({ clip: c }: { clip: Clip }) {
   const upd = (patch: Partial<Clip>, live?: boolean) => useStore.getState().updateClip(c.id, patch, live);
   return (
     <Section title="Audio">
-      <Slider label="Volume" value={toDb(c.volume)} min={-40} max={18} step={0.1} def={0} format={(v) => (v <= -40 ? '-∞' : `${v.toFixed(1)} dB`)} onChange={(v, l) => upd({ volume: v <= -40 ? 0 : fromDb(v) }, l)} />
+      <KeyframeNav clip={c} />
+      <KFSlider clip={c} prop="volume" label="Volume" min={-40} max={18} step={0.1} def={0} format={(v) => (v <= -40 ? '-∞' : `${v.toFixed(1)} dB`)}
+        toUI={(g) => Math.max(-40, toDb(g))} fromUI={(d) => (d <= -40 ? 0 : fromDb(d))} />
       <Slider label="Pan" value={c.pan} min={-1} max={1} step={0.01} def={0} format={(v) => (Math.abs(v) < 0.01 ? 'C' : v < 0 ? `L${Math.round(-v * 100)}` : `R${Math.round(v * 100)}`)} onChange={(v, l) => upd({ pan: v }, l)} />
       <Slider label="Fade in" value={c.fadeIn} min={0} max={Math.min(10, c.duration / 2)} step={0.01} def={0} unit="s" onChange={(v, l) => upd({ fadeIn: v }, l)} />
       <Slider label="Fade out" value={c.fadeOut} min={0} max={Math.min(10, c.duration / 2)} step={0.01} def={0} unit="s" onChange={(v, l) => upd({ fadeOut: v }, l)} />
@@ -191,5 +194,54 @@ function TitleEditor({ clip: c }: { clip: Clip }) {
       )}
       <Select label="Animation" value={t.animation} options={[{ value: 'none', label: 'None' }, { value: 'fade', label: 'Fade in/out' }, { value: 'slideUp', label: 'Slide up' }, { value: 'pop', label: 'Pop' }, { value: 'typewriter', label: 'Typewriter' }]} onChange={(v) => up({ animation: v })} />
     </Section>
+  );
+}
+
+/** Slider for a property that can be animated with keyframes (◆ button toggles a key at the playhead). */
+function KFSlider({ clip: c, prop, label, min, max, step, def, unit, format, toUI = (v) => v, fromUI = (v) => v }: {
+  clip: Clip; prop: KeyProp; label: string; min: number; max: number; step: number; def: number; unit?: string;
+  format?: (v: number) => string; toUI?: (v: number) => number; fromUI?: (v: number) => number;
+}) {
+  const playhead = useStore((s) => s.playhead);
+  const fps = useStore((s) => s.project.fps);
+  const lt = snapFrame(playhead - c.start, fps);
+  const inside = lt >= -1e-6 && lt <= c.duration + 1e-6;
+  const kfs = c.keyframes?.[prop];
+  const has = !!kfs?.length;
+  const onKey = has && kfs!.some((k) => Math.abs(k.t - lt) < 1e-4);
+  const raw = has ? kfValueAt(kfs!, Math.min(c.duration, Math.max(0, lt))) : baseValue(c, prop);
+  const applyBase = (cl: Clip, v: number): Clip => (prop === 'volume' ? { ...cl, volume: v } : { ...cl, transform: { ...cl.transform, [prop]: v } });
+  const edit = (fn: (cl: Clip) => Clip, live?: boolean) =>
+    useStore.getState().liveCommit((p) => ({ ...p, clips: p.clips.map((x) => (x.id === c.id ? fn(x) : x)) }), live);
+  const onChange = (u: number, live: boolean) => {
+    const v = fromUI(u);
+    if (has && inside) edit((cl) => setKeyframe(cl, prop, Math.max(0, lt), v), live);
+    else edit((cl) => applyBase(cl, v), live);
+  };
+  const toggle = () => {
+    if (!inside) { useStore.getState().toast('Move the playhead over this clip to add a keyframe'); return; }
+    edit((cl) => (onKey ? removeKeyframe(cl, prop, lt) : setKeyframe(cl, prop, Math.max(0, lt), raw)));
+  };
+  return (
+    <div className="kf-row">
+      <Slider label={label} value={toUI(raw)} min={min} max={max} step={step} def={def} unit={unit} format={format} onChange={onChange} />
+      <button className={`kf-btn ${onKey ? 'on' : has ? 'has' : ''}`} title={onKey ? 'Remove keyframe' : 'Add keyframe at playhead'} onClick={toggle}>{onKey ? '◆' : '◇'}</button>
+    </div>
+  );
+}
+
+function KeyframeNav({ clip: c }: { clip: Clip }) {
+  const playhead = useStore((s) => s.playhead);
+  const times = keyframeTimes(c);
+  if (!times.length) return <div className="kf-nav">◇ = add a keyframe at the playhead to animate a value</div>;
+  const prev = [...times].reverse().find((t) => t < playhead - 1e-4);
+  const next = times.find((t) => t > playhead + 1e-4);
+  return (
+    <div className="kf-nav">
+      <button className="small-btn" disabled={prev == null} onClick={() => prev != null && useStore.setState({ playhead: prev, playing: false })}>◀ key</button>
+      <button className="small-btn" disabled={next == null} onClick={() => next != null && useStore.setState({ playhead: next, playing: false })}>key ▶</button>
+      <span>{times.length} keyframe{times.length > 1 ? 's' : ''}</span>
+      <button className="small-btn" onClick={() => useStore.getState().updateClip(c.id, { keyframes: undefined })}>Clear all</button>
+    </div>
   );
 }

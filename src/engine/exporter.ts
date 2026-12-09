@@ -47,13 +47,16 @@ export async function exportProject(p: Project, o: ExportOptions, onProgress: (p
     const m = p.media.find((x) => x.id === c.mediaId);
     if (!m) continue;
     let start = c.start - o.rangeStart, inP = c.in, dur = c.duration;
-    if (start < 0) { inP += -start * c.speed; dur += start; start = 0; }
+    let keyShift = 0; // how much of the clip's head was cut off by the range
+    if (start < 0) { keyShift = -start; inP += -start * c.speed; dur += start; start = 0; }
     if (start + dur > duration) dur = duration - start;
     if (dur <= 0.001) continue;
     audioClips.push({
       file: m.path, start, in: inP, duration: dur, speed: c.speed,
       volume: c.volume * track.volume, pan: Math.max(-1, Math.min(1, c.pan + track.pan)),
       fadeIn: c.start >= o.rangeStart ? c.fadeIn : 0, fadeOut: clipEnd(c) <= o.rangeEnd ? c.fadeOut : 0,
+      // keyframed clip volume, relative to the base volume already applied above
+      volumeKeys: c.keyframes?.volume?.length ? c.keyframes.volume.map((k) => ({ t: k.t - keyShift, v: c.volume > 0 ? k.v / c.volume : 0 })) : undefined,
     });
   }
 

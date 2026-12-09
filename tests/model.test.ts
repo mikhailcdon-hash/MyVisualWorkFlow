@@ -79,3 +79,26 @@ describe('LUT parser', () => {
     expect([...l.data.slice(4, 8)]).toEqual([1, 0, 0, 1]);
   });
 });
+
+import { kfValueAt, setKeyframe, resolveClip, removeKeyframe } from '../src/model';
+describe('keyframes', () => {
+  it('interpolates and resolves clip properties', () => {
+    let c = clip(10, 4);
+    c = setKeyframe(c, 'opacity', 0, 0);
+    c = setKeyframe(c, 'opacity', 2, 1);
+    expect(resolveClip(c, 11).transform.opacity).toBeGreaterThan(0.4);
+    expect(resolveClip(c, 11).transform.opacity).toBeLessThan(0.6);
+    expect(resolveClip(c, 13).transform.opacity).toBe(1);
+    expect(kfValueAt([{ t: 0, v: 0, ease: 'linear' }, { t: 1, v: 10, ease: 'linear' }], 0.25)).toBeCloseTo(2.5);
+    c = removeKeyframe(c, 'opacity', 0);
+    expect(c.keyframes!.opacity!.length).toBe(1);
+  });
+  it('keeps animation continuous across a split', () => {
+    let c = clip(0, 4);
+    c = setKeyframe(c, 'x', 0, 0);
+    c = setKeyframe(c, 'x', 4, 400);
+    const before = resolveClip(c, 3).transform.x;
+    const [, r] = splitClip(c, 2)!;
+    expect(resolveClip(r, 3).transform.x).toBeCloseTo(before, 0);
+  });
+});

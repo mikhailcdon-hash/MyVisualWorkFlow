@@ -2,7 +2,7 @@
 // source time, and with which transition/fade/animation effects. Pure logic,
 // shared by the live preview and the exporter.
 import type { Clip, Project, Track } from '../types';
-import { clipEnd, sourceTime } from '../model';
+import { clipEnd, resolveClip, sourceTime } from '../model';
 
 export interface VisualItem {
   clip: Clip;
@@ -68,14 +68,14 @@ export function evaluateVisual(p: Project, t: number): VisualItem[] {
     const clips = p.clips.filter((c) => c.trackId === track.id && c.enabled).sort((a, b) => a.start - b.start);
     const idx = clips.findIndex((c) => t >= c.start - 1e-9 && t < clipEnd(c) - 1e-9);
     if (idx < 0) continue;
-    const b = clips[idx];
+    const b = resolveClip(clips[idx], t);
     const main: VisualItem = { clip: b, track, srcTime: sourceTime(b, t), opacity: b.transform.opacity * clipFadeOpacity(b, t), role: 'main' };
     titleAnim(main, t, H);
     const tr = b.transitionIn;
     if (tr && tr.duration > 0 && t < b.start + tr.duration) {
       const pr = clamp01((t - b.start) / tr.duration);
       const e = ease(pr);
-      const prev = idx > 0 && Math.abs(clipEnd(clips[idx - 1]) - b.start) < frame * 1.5 ? clips[idx - 1] : null;
+      const prev = idx > 0 && Math.abs(clipEnd(clips[idx - 1]) - b.start) < frame * 1.5 ? resolveClip(clips[idx - 1], Math.min(t, clipEnd(clips[idx - 1]) - 1e-3)) : null;
       const a: VisualItem | null = prev ? { clip: prev, track, srcTime: sourceTime(prev, t), opacity: prev.transform.opacity, role: 'outgoing' } : null;
       if (a) titleAnim(a, Math.min(t, clipEnd(prev!) - 1e-3), H);
       switch (tr.type) {
@@ -139,7 +139,8 @@ export function evaluateAudio(p: Project, t: number): AudioItem[] {
     for (const c of p.clips) {
       if (c.trackId !== track.id || !c.enabled) continue;
       if (t < c.start || t >= clipEnd(c)) continue;
-      out.push({ clip: c, track, srcTime: sourceTime(c, t), gain: c.volume * track.volume * clipFadeOpacity(c, t), pan: Math.max(-1, Math.min(1, c.pan + track.pan)) });
+      const r = resolveClip(c, t);
+      out.push({ clip: r, track, srcTime: sourceTime(c, t), gain: r.volume * track.volume * clipFadeOpacity(c, t), pan: Math.max(-1, Math.min(1, c.pan + track.pan)) });
     }
   }
   return out;

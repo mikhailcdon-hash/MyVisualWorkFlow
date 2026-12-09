@@ -325,3 +325,10 @@ input[type='color'] { padding: 0; width: 44px; height: 22px; background: none; }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--bg4); border-radius: 5px; border: 2px solid var(--bg1); }
 ::-webkit-scrollbar-track { background: transparent; }
+
+.clip-kf { position: absolute; bottom: 3px; width: 8px; height: 8px; background: #f2b84b; transform: rotate(45deg); border: 1px solid #000; pointer-events: none; z-index: 4; }
+.kf-btn { background: transparent; border: none; padding: 0 2px; color: var(--text-dim); font-size: 12px; line-height: 1; }
+.kf-btn.on { color: var(--sel); }
+.kf-btn.has { color: #c08a2a; }
+.kf-row { display: grid; grid-template-columns: 1fr 16px; align-items: center; gap: 2px; }
+.kf-nav { display: flex; gap: 4px; align-items: center; color: var(--text-dim); font-size: 11px; }

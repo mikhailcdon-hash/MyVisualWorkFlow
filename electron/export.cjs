@@ -19,6 +19,19 @@ function atempoChain(speed) {
   return parts;
 }
 
+// Piecewise-linear expression for ffmpeg's volume filter from keyframes [{t, v}]
+function keyExpr(keys) {
+  const k = [...keys].sort((a, b) => a.t - b.t);
+  let expr = k[k.length - 1].v.toFixed(5);
+  for (let i = k.length - 2; i >= 0; i--) {
+    const a = k[i], b = k[i + 1];
+    const span = Math.max(1e-6, b.t - a.t);
+    const lerp = `(${a.v.toFixed(5)}+(${(b.v - a.v).toFixed(5)})*(t-${a.t.toFixed(5)})/${span.toFixed(5)})`;
+    expr = `if(lt(t\\,${b.t.toFixed(5)})\\,${lerp}\\,${expr})`;
+  }
+  return `if(lt(t\\,${k[0].t.toFixed(5)})\\,${k[0].v.toFixed(5)}\\,${expr})`;
+}
+
 function videoCodecArgs(s) {
   const crf = { high: 16, medium: 21, low: 27 }[s.quality] ?? 18;
   switch (s.codec) {
@@ -65,6 +78,7 @@ function buildArgs(s) {
       ...atempoChain(speed),
       `volume=${(c.volume ?? 1).toFixed(4)}`,
     ];
+    if (c.volumeKeys && c.volumeKeys.length) chain.push(`volume='${keyExpr(c.volumeKeys)}':eval=frame`);
     if (c.pan && Math.abs(c.pan) > 0.01) {
       const l = Math.min(1, 1 - c.pan).toFixed(3);
       const r = Math.min(1, 1 + c.pan).toFixed(3);

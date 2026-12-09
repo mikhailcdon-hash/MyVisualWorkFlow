@@ -27,7 +27,7 @@ export interface ExportSettings {
   bitrateMbps?: number;
   audioBitrate?: number;
   masterVolume: number;
-  audioClips: { file: string; start: number; in: number; duration: number; volume: number; pan: number; fadeIn: number; fadeOut: number; speed: number }[];
+  audioClips: { file: string; start: number; in: number; duration: number; volume: number; pan: number; fadeIn: number; fadeOut: number; speed: number; volumeKeys?: { t: number; v: number }[] }[];
 }
 
 export interface Bridge {

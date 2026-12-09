@@ -100,6 +100,14 @@ export interface TitleData {
   animation: TitleAnimation;
 }
 
+export type KeyProp = 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'volume';
+
+export interface Keyframe {
+  t: number; // seconds from the clip's start
+  v: number;
+  ease: 'linear' | 'smooth' | 'hold';
+}
+
 export type ClipKind = 'media' | 'title' | 'solid' | 'adjustment';
 
 export type BlendMode = 'normal' | 'add' | 'screen' | 'multiply';
@@ -127,6 +135,7 @@ export interface Clip {
   title?: TitleData;
   solidColor?: string;
   label?: string; // clip color label
+  keyframes?: Partial<Record<KeyProp, Keyframe[]>>;
 }
 
 export interface Marker {

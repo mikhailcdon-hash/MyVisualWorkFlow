@@ -1,7 +1,7 @@
 // Factories and pure helpers for the project model. No React, no DOM, so these
 // are easy to unit test.
 import { nanoid } from 'nanoid';
-import type { Clip, ColorGrade, MediaItem, Project, TitleData, Track, TrackKind, Transform } from './types';
+import type { Clip, ColorGrade, Keyframe, KeyProp, MediaItem, Project, TitleData, Track, TrackKind, Transform } from './types';
 
 export const uid = () => nanoid(10);
 
@@ -136,13 +136,13 @@ export function clearRange(clips: Clip[], trackId: string, start: number, end: n
     if (cs < start && ce > end) {
       // split around the range
       const left = { ...c, duration: start - cs };
-      const right = { ...c, id: uid(), start: end, in: c.in + (end - cs) * c.speed, duration: ce - end, transitionIn: undefined };
+      const right = { ...c, id: uid(), start: end, in: c.in + (end - cs) * c.speed, duration: ce - end, transitionIn: undefined, keyframes: shiftKeyframes(c, end - cs) };
       out.push(left, right);
       continue;
     }
     if (cs < start) { out.push({ ...c, duration: start - cs }); continue; }
     // starts inside the range, ends after
-    out.push({ ...c, start: end, in: c.in + (end - cs) * c.speed, duration: ce - end, transitionIn: undefined });
+    out.push({ ...c, start: end, in: c.in + (end - cs) * c.speed, duration: ce - end, transitionIn: undefined, keyframes: shiftKeyframes(c, end - cs) });
   }
   return out;
 }
@@ -152,8 +152,21 @@ export function splitClip(c: Clip, t: number): [Clip, Clip] | null {
   if (t <= c.start + 1e-4 || t >= clipEnd(c) - 1e-4) return null;
   const leftDur = t - c.start;
   const left: Clip = { ...c, duration: leftDur, fadeOut: 0 };
-  const right: Clip = { ...c, id: uid(), start: t, in: c.in + leftDur * c.speed, duration: c.duration - leftDur, fadeIn: 0, transitionIn: undefined };
+  const right: Clip = { ...c, id: uid(), start: t, in: c.in + leftDur * c.speed, duration: c.duration - leftDur, fadeIn: 0, transitionIn: undefined, keyframes: shiftKeyframes(c, leftDur) };
   return [left, right];
+}
+
+/** Keyframes re-based after the clip's start moved by `dt` seconds of timeline (value kept continuous at the new start). */
+export function shiftKeyframes(c: Clip, dt: number): Clip['keyframes'] {
+  if (!c.keyframes) return undefined;
+  const out: NonNullable<Clip['keyframes']> = {};
+  for (const [prop, kfs] of Object.entries(c.keyframes) as [KeyProp, Keyframe[]][]) {
+    if (!kfs?.length) continue;
+    const v0 = kfValueAt(kfs, dt);
+    const moved = kfs.map((k) => ({ ...k, t: k.t - dt })).filter((k) => k.t > 1e-4);
+    out[prop] = [{ t: 0, v: v0, ease: 'linear' }, ...moved];
+  }
+  return out;
 }
 
 /** Snap a time to nearby edit points (clip edges, playhead, markers) within `tol` seconds. */
@@ -185,3 +198,69 @@ export function gapAt(p: Project, trackId: string, t: number): { start: number; 
 /** dB helpers for the audio UI */
 export const toDb = (g: number) => (g <= 0.00001 ? -Infinity : 20 * Math.log10(g));
 export const fromDb = (db: number) => Math.pow(10, db / 20);
+
+// ---------- keyframes ----------
+
+export function baseValue(c: Clip, prop: KeyProp): number {
+  return prop === 'volume' ? c.volume : c.transform[prop];
+}
+
+/** Interpolated value of a keyframed property at local clip time `lt`. */
+export function kfValueAt(kfs: Keyframe[], lt: number): number {
+  if (lt <= kfs[0].t) return kfs[0].v;
+  const last = kfs[kfs.length - 1];
+  if (lt >= last.t) return last.v;
+  for (let i = 0; i < kfs.length - 1; i++) {
+    const a = kfs[i], b = kfs[i + 1];
+    if (lt >= a.t && lt <= b.t) {
+      if (a.ease === 'hold') return a.v;
+      let f = (lt - a.t) / Math.max(1e-9, b.t - a.t);
+      if (a.ease === 'smooth') f = f * f * (3 - 2 * f);
+      return a.v + (b.v - a.v) * f;
+    }
+  }
+  return last.v;
+}
+
+export function propAt(c: Clip, prop: KeyProp, t: number): number {
+  const kfs = c.keyframes?.[prop];
+  if (!kfs || !kfs.length) return baseValue(c, prop);
+  return kfValueAt(kfs, (t - c.start) * 1);
+}
+
+/** The clip with every keyframed property resolved at timeline time t. */
+export function resolveClip(c: Clip, t: number): Clip {
+  if (!c.keyframes) return c;
+  const entries = Object.entries(c.keyframes).filter(([, k]) => k && k.length) as [KeyProp, Keyframe[]][];
+  if (!entries.length) return c;
+  const tr = { ...c.transform };
+  let volume = c.volume;
+  for (const [prop, kfs] of entries) {
+    const v = kfValueAt(kfs, t - c.start);
+    if (prop === 'volume') volume = v; else tr[prop] = v;
+  }
+  return { ...c, transform: tr, volume };
+}
+
+/** Add or update a keyframe at local time lt (snapped to frames by the caller). */
+export function setKeyframe(c: Clip, prop: KeyProp, lt: number, v: number): Clip {
+  const kfs = [...(c.keyframes?.[prop] || [])];
+  const i = kfs.findIndex((k) => Math.abs(k.t - lt) < 1e-4);
+  if (i >= 0) kfs[i] = { ...kfs[i], v };
+  else { kfs.push({ t: lt, v, ease: 'linear' }); kfs.sort((a, b) => a.t - b.t); }
+  return { ...c, keyframes: { ...c.keyframes, [prop]: kfs } };
+}
+
+export function removeKeyframe(c: Clip, prop: KeyProp, lt: number): Clip {
+  const kfs = (c.keyframes?.[prop] || []).filter((k) => Math.abs(k.t - lt) >= 1e-4);
+  const keyframes = { ...c.keyframes, [prop]: kfs };
+  if (!kfs.length) delete keyframes[prop];
+  return { ...c, keyframes };
+}
+
+/** Keyframe times (timeline seconds) of a clip, for navigation and display. */
+export function keyframeTimes(c: Clip): number[] {
+  const set = new Set<number>();
+  for (const kfs of Object.values(c.keyframes || {})) for (const k of kfs || []) set.add(+(c.start + k.t).toFixed(5));
+  return [...set].sort((a, b) => a - b);
+}
