@@ -31,15 +31,32 @@ export interface ExportSettings {
   audioClips: { file: string; start: number; in: number; duration: number; volume: number; pan: number; fadeIn: number; fadeOut: number; speed: number; volumeKeys?: { t: number; v: number }[]; fx?: { low: number; mid: number; high: number; comp: number; denoise: number } }[];
 }
 
+/** An entry of the recent-projects list kept by the main process (electron/recent.cjs). */
+export interface RecentProject {
+  path: string;
+  name: string;
+  lastOpened: number;
+  thumb?: string; // small JPEG data URL
+  exists: boolean;
+}
+
 export interface Bridge {
-  info(): Promise<{ platform: string; ffmpegPath: string; ffprobePath: string; userData: string; version: string }>;
+  /** True when launched by the automated UI test (env MYVIDEO_TEST=1). */
+  testMode: boolean;
+  info(): Promise<{ platform: string; ffmpegPath: string; ffprobePath: string; userData: string; version: string; testMode: boolean }>;
   openMediaDialog(): Promise<string[]>;
   openLutDialog(): Promise<{ path: string; name: string; text: string }[]>;
   saveExportDialog(suggested: string, ext: string): Promise<string | null>;
   openTextDialog(title: string, exts: string[]): Promise<{ path: string; text: string } | null>;
   saveTextDialog(title: string, suggested: string, ext: string, text: string): Promise<string | null>;
-  saveProject(json: string, path: string | null): Promise<string | null>;
+  /** `thumb` (optional small JPEG data URL) is stored with the recent-projects entry. */
+  saveProject(json: string, path: string | null, thumb?: string | null): Promise<string | null>;
   openProject(): Promise<{ path: string; json: string } | null>;
+  recentList(): Promise<RecentProject[]>;
+  recentRemove(path: string): Promise<RecentProject[]>;
+  recentClear(): Promise<void>;
+  /** Reads a recent project; rejects when the file is gone. */
+  recentOpen(path: string): Promise<{ path: string; json: string }>;
   autosave(json: string): Promise<boolean>;
   loadAutosave(): Promise<string | null>;
   exists(p: string): Promise<boolean>;
@@ -69,7 +86,7 @@ const unavailable = () => Promise.reject(new Error('This feature needs the deskt
 
 export const api: Bridge & { available: boolean } = w.api
   ? Object.assign(Object.create(null), w.api, { available: true })
-  : (new Proxy({ available: false } as any, {
+  : (new Proxy({ available: false, testMode: false } as any, {
       get: (t, k) => (k in t ? t[k] : k === 'on' ? () => () => {} : k === 'pathForFile' ? () => '' : unavailable),
     }) as any);
 

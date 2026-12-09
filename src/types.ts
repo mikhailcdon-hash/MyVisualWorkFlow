@@ -182,6 +182,21 @@ export interface Clip {
   label?: string; // clip color label
   keyframes?: Partial<Record<KeyProp, Keyframe[]>>;
   audioFx?: AudioFx;
+  /** Extra serial color nodes applied after node 1 (= `color`), like a grading suite's node graph. */
+  nodes?: GradeNode[];
+  /** Bypass every color node of this clip (before/after compare). */
+  gradeBypass?: boolean;
+}
+
+/**
+ * One serial color node. Each node is a complete grade (wheels, curves, qualifier,
+ * window, LUT, effects), so a qualifier or window only limits that node's correction.
+ */
+export interface GradeNode {
+  id: string;
+  label: string;
+  enabled: boolean;
+  grade: ColorGrade;
 }
 
 export interface Marker {
@@ -218,4 +233,4 @@ export type Page = 'edit' | 'color' | 'audio' | 'deliver';
 export type Tool = 'select' | 'blade' | 'trim' | 'slip';
 
 /** A saved grade ("still") in the Color page gallery, with a small preview image. */
-export interface Still { id: string; name: string; grade: ColorGrade; thumb: string; created: number }
+export interface Still { id: string; name: string; grade: ColorGrade; nodes?: GradeNode[]; thumb: string; created: number }

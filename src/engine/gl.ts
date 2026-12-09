@@ -5,6 +5,9 @@
 // primary grade (exposure, white balance, lift/gamma/gain, contrast, saturation,
 // hue, 3D LUT, vignette) per clip, and transitions are expressed as per-layer
 // masks/fades. Adjustment clips re-grade everything beneath them.
+// Serial color nodes: a layer with extra node grades is first graded node by
+// node into an offscreen "node target" (in the clip's own image space, no
+// transform), then that result is composited like any other layer.
 // The same engine renders preview frames and export frames, so exports match.
 import type { BlendMode, ColorGrade, Transform } from '../types';
 import { getLut, type Lut3D } from './lut';
@@ -20,6 +23,7 @@ export interface Layer {
   dirty: boolean; // re-upload texture this frame
   transform: Transform;
   grade: ColorGrade;
+  nodes?: ColorGrade[]; // extra serial node grades applied after `grade` (multi-pass)
   opacity: number;
   blend: BlendMode;
   fadeColor?: [number, number, number, number]; // rgb + amount (dip to color)
@@ -49,6 +53,8 @@ out vec4 o;
 uniform sampler2D u_tex;
 uniform sampler3D u_lut;
 uniform sampler2D u_curve;
+uniform sampler2D u_orig; // ungraded source for the before/after split when u_tex is a node result
+uniform float u_hasOrig;
 uniform float u_hasCurve, u_blur, u_sharpen, u_grain, u_seed;
 uniform vec2 u_texel;
 uniform float u_wOn, u_wShape, u_wAngle, u_wSoft, u_wInvert;
@@ -174,7 +180,8 @@ void main(){
   vec2 uv = v_uv;
   if (u_flipY > 0.5) uv.y = 1.0 - uv.y;
   vec4 t = texture(u_tex, uv);
-  vec3 c0 = t.a > 0.0 ? t.rgb / t.a : vec3(0.0);
+  vec4 t0 = u_hasOrig > 0.5 ? texture(u_orig, uv) : t;
+  vec3 c0 = t0.a > 0.0 ? t0.rgb / t0.a : vec3(0.0);
   if (u_blur > 0.01) {
     // 16-tap golden-angle disc blur
     vec4 acc = t; float wsum = 1.0;
@@ -249,6 +256,9 @@ export class GLRenderer {
   private dummyLut: WebGLTexture;
   private dummy2D: WebGLTexture;
   private targets: Target[] = [];
+  private nodeTargets = new Map<string, { pair: Target[]; used: number }>(); // ping-pong pairs for color nodes, by size
+  private nodeFormat: 'f16' | 'u8';
+  private maxTex: number;
   private frameNo = 0;
   /** Before/after wipe position in output space (0..1); -1 = off. Preview only. */
   compareSplit = -1;
@@ -275,6 +285,9 @@ export class GLRenderer {
     this.dummyLut = gl.createTexture()!;
     gl.bindTexture(gl.TEXTURE_3D, this.dummyLut);
     gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array([0, 0, 0, 255]));
+    // node passes keep half-float precision between nodes when the GPU can render to it
+    this.nodeFormat = gl.getExtension('EXT_color_buffer_float') ? 'f16' : 'u8';
+    this.maxTex = Math.min(4096, gl.getParameter(gl.MAX_TEXTURE_SIZE) || 4096);
   }
 
   resize(projectW: number, projectH: number, scale: number) {
@@ -381,7 +394,7 @@ export class GLRenderer {
     return new Float32Array([ax, ay, u0, v0, bx, by, u1, v0, cx2, cy2, u0, v1, dx, dy, u1, v1]);
   }
 
-  private setGradeUniforms(g: ColorGrade, layer: Layer, flipY: boolean, texW = 1, texH = 1) {
+  private setGradeUniforms(g: ColorGrade, layer: Layer, flipY: boolean, texW = 1, texH = 1, split = this.compareSplit) {
     const gl = this.gl;
     const u = this.prog.u;
     const on = !g.bypass;
@@ -445,7 +458,7 @@ export class GLRenderer {
     gl.uniform1f(u.u_shad, g.shadows);
     gl.uniform1f(u.u_vig, g.vignette);
     gl.uniform1f(u.u_bypass, g.bypass ? 1 : 0);
-    gl.uniform1f(u.u_split, this.compareSplit);
+    gl.uniform1f(u.u_split, split);
     gl.uniform1f(u.u_opacity, layer.opacity);
     gl.uniform4fv(u.u_fade, layer.fadeColor ?? [0, 0, 0, 0]);
     gl.uniform4fv(u.u_wipe, layer.wipe ?? [-1, -1, 2, 2]);
@@ -459,8 +472,106 @@ export class GLRenderer {
     gl.uniform1f(u.u_hasLut, lut ? 1 : 0);
     gl.uniform1f(u.u_lutSize, lut ? lut.size : 1);
     gl.uniform1f(u.u_lutMix, g.lutMix);
+    // unit 3: original source for the split compare (only bound for node composites)
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, this.dummy2D);
+    gl.uniform1i(u.u_orig, 3);
+    gl.uniform1f(u.u_hasOrig, 0);
     gl.activeTexture(gl.TEXTURE0);
     gl.uniform1i(u.u_tex, 0);
+  }
+
+  /** Use `tex` as the ungraded image for the before/after split (call after setGradeUniforms). */
+  private setOrig(tex: WebGLTexture) {
+    const gl = this.gl;
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.uniform1f(this.prog.u.u_hasOrig, 1);
+    gl.activeTexture(gl.TEXTURE0);
+  }
+
+  /** A pair of offscreen targets of the given size for node passes (cached, reused across frames). */
+  private nodePair(w: number, h: number): Target[] {
+    const key = `${w}x${h}`;
+    let e = this.nodeTargets.get(key);
+    if (!e) {
+      const gl = this.gl;
+      const pair = [0, 1].map(() => {
+        const tex = gl.createTexture()!;
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        if (this.nodeFormat === 'f16') gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+        else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        const fb = gl.createFramebuffer()!;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        return { fb, tex, w, h };
+      });
+      if (this.nodeFormat === 'f16' && gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) {
+        // half-float targets not renderable after all: fall back to 8-bit
+        for (const t of pair) { gl.deleteFramebuffer(t.fb); gl.deleteTexture(t.tex); }
+        this.nodeFormat = 'u8';
+        return this.nodePair(w, h);
+      }
+      e = { pair, used: 0 };
+      this.nodeTargets.set(key, e);
+    }
+    e.used = this.frameNo;
+    return e.pair;
+  }
+
+  /**
+   * Run `grades` one after another over `input` into a w×h node target and return it.
+   * acc=false: input is a clip source (row 0 = image top), the result uses the same layout,
+   *            so it can be composited exactly like the source.
+   * acc=true:  input is the accumulator (stored upside down, like drawFullscreen expects).
+   * v_uv is the clip's image uv in both cases, so power windows of every node line up.
+   * texW/texH: source size used for blur/sharpen texel steps (same as the single-pass path).
+   */
+  private runNodes(input: WebGLTexture, grades: ColorGrade[], layer: Layer, acc: boolean, w: number, h: number, texW: number, texH: number): Target {
+    const gl = this.gl;
+    const pair = this.nodePair(w, h);
+    const neutral: Layer = { ...layer, opacity: 1, wipe: undefined, circle: undefined, fadeColor: undefined };
+    // full-target quad: (a_pos, a_uv) with v flipped for the source layout
+    const quad = acc
+      ? new Float32Array([0, 0, 0, 0, w, 0, 1, 0, 0, h, 0, 1, w, h, 1, 1])
+      : new Float32Array([0, h, 0, 0, w, h, 1, 0, 0, 0, 0, 1, w, 0, 1, 1]);
+    gl.useProgram(this.prog.p);
+    gl.disable(gl.BLEND);
+    gl.viewport(0, 0, w, h);
+    let read = input;
+    let k = 0;
+    for (const g of grades) {
+      const dst = pair[k];
+      gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fb);
+      this.setGradeUniforms(g, neutral, acc, texW, texH, -1);
+      gl.uniform2f(this.prog.u.u_res, w, h); // positions are in node-target pixels
+      gl.bindTexture(gl.TEXTURE_2D, read);
+      gl.bufferData(gl.ARRAY_BUFFER, quad, gl.DYNAMIC_DRAW);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      read = dst.tex;
+      k = 1 - k;
+    }
+    gl.viewport(0, 0, this.pixelW, this.pixelH);
+    return pair[1 - k];
+  }
+
+  /**
+   * Node-target size for a layer: the source size (so node 1 reads it texel for texel and
+   * the result is resampled only once, like the single-pass path). Tiny sources such as
+   * 1×1 solids use the layer's on-screen footprint instead so windows stay smooth.
+   */
+  private nodeSize(layer: Layer, srcW: number, srcH: number): [number, number] {
+    const clamp = (v: number) => Math.max(2, Math.min(this.maxTex, Math.round(v)));
+    if (srcW >= 16 && srcH >= 16) return [clamp(srcW), clamp(srcH)];
+    const W = this.width, H = this.height;
+    let bw = W, bh = H;
+    if (!layer.fill) { const fit = Math.min(W / srcW, H / srcH); bw = srcW * fit; bh = srcH * fit; }
+    const k = (this.pixelW / Math.max(1, W)) * Math.abs(layer.transform.scale * (layer.scaleMul ?? 1));
+    return [clamp(bw * k), clamp(bh * k)];
   }
 
   private setBlend(mode: BlendMode) {
@@ -492,17 +603,36 @@ export class GLRenderer {
         // Adjustment layer: grade the accumulated image into the other target
         const src = this.targets[cur];
         const dst = this.targets[1 - cur];
+        // color nodes: grade the accumulator node by node first
+        const nodesOut = layer.nodes?.length
+          ? this.runNodes(src.tex, [layer.grade, ...layer.nodes], layer, true, this.pixelW, this.pixelH, this.pixelW, this.pixelH)
+          : null;
         gl.bindFramebuffer(gl.FRAMEBUFFER, dst.fb);
         gl.disable(gl.BLEND);
         // copy the un-graded image first so opacity < 1 / masks blend correctly
         this.drawFullscreen(src.tex, layer, false);
         gl.enable(gl.BLEND);
         this.setBlend('normal');
-        this.drawFullscreen(src.tex, layer, true);
+        if (nodesOut) this.drawFullscreen(nodesOut.tex, { ...layer, grade: { ...layer.grade, bypass: true } }, true, src.tex);
+        else this.drawFullscreen(src.tex, layer, true);
         cur = 1 - cur;
         continue;
       }
       const tex = this.getTexture(layer.key, layer.source, layer.dirty);
+      if (layer.nodes?.length) {
+        // color nodes: grade the source node by node into a node target, then
+        // composite that like the source (transform, opacity, blend, transition, split)
+        const [nw, nh] = this.nodeSize(layer, layer.source.w, layer.source.h);
+        const out = this.runNodes(tex.tex, [layer.grade, ...layer.nodes], layer, false, nw, nh, layer.source.w, layer.source.h);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.targets[cur].fb);
+        this.setGradeUniforms({ ...layer.grade, bypass: true }, layer, false, layer.source.w, layer.source.h);
+        this.setOrig(tex.tex);
+        this.setBlend(layer.blend);
+        gl.bindTexture(gl.TEXTURE_2D, out.tex);
+        gl.bufferData(gl.ARRAY_BUFFER, this.quad(layer, layer.source.w, layer.source.h), gl.DYNAMIC_DRAW);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        continue;
+      }
       this.setGradeUniforms(layer.grade, layer, false, layer.source.w, layer.source.h);
       this.setBlend(layer.blend);
       gl.bindTexture(gl.TEXTURE_2D, tex.tex);
@@ -525,6 +655,10 @@ export class GLRenderer {
     // garbage-collect textures that were not used for a while
     if (this.frameNo % 120 === 0) {
       for (const [k, v] of this.textures) if (this.frameNo - v.used > 240) { gl.deleteTexture(v.tex); this.textures.delete(k); }
+      for (const [k, v] of this.nodeTargets) if (this.frameNo - v.used > 240) {
+        for (const t of v.pair) { gl.deleteFramebuffer(t.fb); gl.deleteTexture(t.tex); }
+        this.nodeTargets.delete(k);
+      }
     }
   }
 
@@ -533,11 +667,13 @@ export class GLRenderer {
     return new Float32Array([0, 0, 0, 0, W, 0, 1, 0, 0, H, 0, 1, W, H, 1, 1]);
   }
 
-  private drawFullscreen(tex: WebGLTexture, layer: Layer, graded: boolean) {
+  /** Draw `tex` (accumulator layout) over the whole frame. `orig` = ungraded image for the split compare. */
+  private drawFullscreen(tex: WebGLTexture, layer: Layer, graded: boolean, orig?: WebGLTexture) {
     const gl = this.gl;
     gl.useProgram(this.prog.p);
     const neutral: Layer = { ...layer, opacity: 1, wipe: undefined, circle: undefined, fadeColor: undefined };
     this.setGradeUniforms(graded ? layer.grade : { ...layer.grade, bypass: true }, graded ? layer : neutral, true, this.pixelW, this.pixelH);
+    if (orig) this.setOrig(orig);
     gl.bindTexture(gl.TEXTURE_2D, tex);
     gl.bufferData(gl.ARRAY_BUFFER, this.fullQuad(), gl.DYNAMIC_DRAW);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);

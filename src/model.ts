@@ -324,3 +324,244 @@ export function describeChange(a: Project, b: Project): string {
   if (a.masterVolume !== b.masterVolume) return 'Master volume';
   return 'Project settings';
 }
+
+// ---------- roll / slide edits (pure, used by the timeline) ----------
+
+const EDIT_EPS = 1e-3;
+
+/** Source-length limit callback: seconds of source available for a clip (Infinity for images, titles, solids). */
+export type SrcLimit = (c: Clip) => number;
+
+/** One edit point for a roll: `left` ends exactly where `right` starts, on the same track. */
+export interface RollPair { left: string; right: string }
+
+/**
+ * The edit points a roll should move when dragging `clipId`'s `edge`: the clip
+ * and its touching neighbour on the same track, plus the matching cut on linked
+ * partner tracks (only where a partner cut exists at the same time).
+ * Returns [] when the edge does not touch a neighbour (no edit point).
+ */
+export function rollPairs(clips: Clip[], clipId: string, edge: 'l' | 'r'): RollPair[] {
+  const c = clips.find((x) => x.id === clipId);
+  if (!c) return [];
+  const cut = edge === 'r' ? clipEnd(c) : c.start;
+  const endsAt = (x: Clip) => Math.abs(clipEnd(x) - cut) < EDIT_EPS;
+  const startsAt = (x: Clip) => Math.abs(x.start - cut) < EDIT_EPS;
+  const pairOf = (x: Clip): RollPair | null => {
+    if (endsAt(x)) {
+      const n = clips.find((y) => y.id !== x.id && y.trackId === x.trackId && startsAt(y));
+      return n ? { left: x.id, right: n.id } : null;
+    }
+    if (startsAt(x)) {
+      const n = clips.find((y) => y.id !== x.id && y.trackId === x.trackId && endsAt(y));
+      return n ? { left: n.id, right: x.id } : null;
+    }
+    return null;
+  };
+  const main = pairOf(c);
+  if (!main) return [];
+  const out: RollPair[] = [main];
+  const seenTracks = new Set([c.trackId]);
+  const links = new Set([main.left, main.right].map((id) => clips.find((x) => x.id === id)?.linkId).filter(Boolean));
+  for (const x of clips) {
+    if (!x.linkId || !links.has(x.linkId) || seenTracks.has(x.trackId)) continue;
+    const pr = pairOf(x);
+    if (pr) { out.push(pr); seenTracks.add(x.trackId); }
+  }
+  return out;
+}
+
+/** How far (timeline seconds, relative to the current cut) a roll of this edit point may go: [lo <= 0, hi >= 0]. */
+export function rollLimits(left: Clip, right: Clip, fps: number, srcLimit: SrcLimit = () => Infinity): { lo: number; hi: number } {
+  const minDur = 1 / fps;
+  const cut = right.start;
+  // a head can only be extended back to source 0, unless the source is unlimited (stills, titles, solids)
+  const headRoom = srcLimit(right) === Infinity ? Infinity : right.in / right.speed;
+  const lo = Math.max(left.start + minDur, right.start - headRoom) - cut;
+  const hi = Math.min(left.start + (srcLimit(left) - left.in) / left.speed, clipEnd(right) - minDur) - cut;
+  return { lo: Math.min(0, lo), hi: Math.max(0, hi) };
+}
+
+/** Move the head of a clip by `d` timeline seconds (start, in point and keyframes follow; the tail stays). */
+function moveHead(c: Clip, d: number): Clip {
+  const duration = c.duration - d;
+  return {
+    ...c,
+    start: c.start + d,
+    in: Math.max(0, c.in + d * c.speed),
+    duration,
+    keyframes: shiftKeyframes(c, d),
+    fadeIn: Math.min(c.fadeIn, duration),
+    transitionIn: c.transitionIn ? { ...c.transitionIn, duration: Math.min(c.transitionIn.duration, duration) } : c.transitionIn,
+  };
+}
+/** Move the tail of a clip by `d` timeline seconds. */
+function moveTail(c: Clip, d: number): Clip {
+  const duration = c.duration + d;
+  return { ...c, duration, fadeOut: Math.min(c.fadeOut, duration) };
+}
+
+/**
+ * Roll edit: move every cut in `pairs` by `delta` seconds (clamped so every
+ * pair respects source limits and keeps >= 1 frame per clip). The left clip
+ * gets longer/shorter and the right clip the opposite; nothing else moves.
+ */
+export function rollEdit(clips: Clip[], pairs: RollPair[], delta: number, fps: number, srcLimit: SrcLimit = () => Infinity): { clips: Clip[]; delta: number } {
+  const byId = new Map(clips.map((c) => [c.id, c]));
+  const valid = pairs.filter((pr) => byId.has(pr.left) && byId.has(pr.right));
+  let lo = -Infinity, hi = Infinity;
+  for (const pr of valid) {
+    const r = rollLimits(byId.get(pr.left)!, byId.get(pr.right)!, fps, srcLimit);
+    lo = Math.max(lo, r.lo); hi = Math.min(hi, r.hi);
+  }
+  const d = valid.length ? Math.max(lo, Math.min(hi, delta)) : 0;
+  if (!d) return { clips, delta: 0 };
+  const L = new Set(valid.map((pr) => pr.left)), R = new Set(valid.map((pr) => pr.right));
+  return { clips: clips.map((c) => (L.has(c.id) ? moveTail(c, d) : R.has(c.id) ? moveHead(c, d) : c)), delta: d };
+}
+
+/**
+ * Slide edit: move the clips `ids` (e.g. a clip and its linked partners) by
+ * `delta` between their neighbours. A touching previous clip gets its end
+ * trimmed and a touching next clip its start, so the overall timing of the
+ * track is unchanged. Without a touching neighbour the clip can only move into
+ * empty space on that side. Source limits and 1-frame minimums are respected.
+ */
+export function slideEdit(clips: Clip[], ids: string[], delta: number, fps: number, srcLimit: SrcLimit = () => Infinity): { clips: Clip[]; delta: number } {
+  const minDur = 1 / fps;
+  const group = new Set(ids);
+  const moving = clips.filter((c) => group.has(c.id));
+  if (!moving.length) return { clips, delta: 0 };
+  let lo = -Infinity, hi = Infinity;
+  const prevs = new Set<string>(), nexts = new Set<string>();
+  for (const c of moving) {
+    const others = clips.filter((x) => x.trackId === c.trackId && !group.has(x.id));
+    const prev = others.find((x) => Math.abs(clipEnd(x) - c.start) < EDIT_EPS);
+    const next = others.find((x) => Math.abs(x.start - clipEnd(c)) < EDIT_EPS);
+    if (prev) {
+      prevs.add(prev.id);
+      lo = Math.max(lo, -(prev.duration - minDur));
+      hi = Math.min(hi, (srcLimit(prev) - prev.in) / prev.speed - prev.duration);
+    } else {
+      const gapStart = Math.max(0, ...others.filter((x) => clipEnd(x) <= c.start + EDIT_EPS).map(clipEnd));
+      lo = Math.max(lo, gapStart - c.start);
+    }
+    if (next) {
+      nexts.add(next.id);
+      hi = Math.min(hi, next.duration - minDur);
+      if (srcLimit(next) !== Infinity) lo = Math.max(lo, -next.in / next.speed);
+    } else {
+      const gapEnd = Math.min(Infinity, ...others.filter((x) => x.start >= clipEnd(c) - EDIT_EPS).map((x) => x.start));
+      hi = Math.min(hi, gapEnd - clipEnd(c));
+    }
+  }
+  const d = Math.max(Math.min(0, lo), Math.min(Math.max(0, hi), delta));
+  if (!d) return { clips, delta: 0 };
+  return {
+    clips: clips.map((c) => {
+      if (group.has(c.id)) return { ...c, start: c.start + d };
+      let x = c;
+      if (nexts.has(x.id)) x = moveHead(x, d);
+      if (prevs.has(x.id)) x = moveTail(x, d);
+      return x;
+    }),
+    delta: d,
+  };
+}
+
+/** Volume rubber band scale (dB) used by the timeline. */
+export const VOL_MIN_DB = -40;
+export const VOL_MAX_DB = 12;
+
+/** Offset a linear gain by `db` decibels, clamped to the rubber-band range (at/below the bottom = silence). */
+export function offsetGainDb(g: number, db: number): number {
+  if (!db) return g;
+  const cur = g <= 0 ? VOL_MIN_DB : Math.max(VOL_MIN_DB, Math.min(VOL_MAX_DB, toDb(g)));
+  const n = Math.min(VOL_MAX_DB, cur + db);
+  return n <= VOL_MIN_DB + 1e-9 ? 0 : fromDb(n);
+}
+
+// ---------- serial color nodes ----------
+// Node 1 is `clip.color` (so older projects load unchanged); `clip.nodes` holds
+// nodes 2, 3, … which are applied one after another on top of node 1.
+import type { GradeNode } from './types';
+import { isIdentity as curvesAreIdentity } from './engine/curves';
+
+/** True when a grade leaves the image unchanged (so the renderer can skip it). */
+export function isNeutralGrade(g: ColorGrade): boolean {
+  const zero = (v: number[]) => v.every((x) => x === 0);
+  const q = g.qualifier;
+  const qualOn = !!q?.enabled && (q.adjHue !== 0 || q.adjSat !== 1 || q.adjExp !== 0 || q.showMask);
+  return zero(g.lift) && zero(g.gamma) && zero(g.gain) && zero(g.offset) &&
+    g.exposure === 0 && g.contrast === 1 && g.saturation === 1 && g.temperature === 0 && g.tint === 0 &&
+    g.hue === 0 && g.highlights === 0 && g.shadows === 0 && g.vignette === 0 &&
+    !g.blur && !g.sharpen && !g.grain && !g.lutId && curvesAreIdentity(g.curves) && !qualOn;
+}
+
+/** A fresh serial node with a neutral grade. */
+export function newGradeNode(label = 'Node'): GradeNode {
+  return { id: uid(), label, enabled: true, grade: defaultGrade() };
+}
+
+/** Number of nodes on a clip (node 1 always exists). */
+export const nodeCount = (c: Clip) => 1 + (c.nodes?.length ?? 0);
+
+/** Grade of node `i` (0 = node 1 = clip.color). Out-of-range indexes fall back to node 1. */
+export function nodeGrade(c: Clip, i: number): ColorGrade {
+  return (i > 0 && c.nodes?.[i - 1]?.grade) || c.color;
+}
+
+/** Whether node `i` is switched on (node 1 is "off" when its grade is bypassed). */
+export function nodeEnabled(c: Clip, i: number): boolean {
+  if (i <= 0) return !c.color.bypass;
+  const n = c.nodes?.[i - 1];
+  return !!n && n.enabled && !n.grade.bypass;
+}
+
+/** Clip patch that merges `patch` into node `i`'s grade. */
+export function patchNodeGrade(c: Clip, i: number, patch: Partial<ColorGrade>): Partial<Clip> {
+  if (i <= 0 || !c.nodes?.[i - 1]) return { color: { ...c.color, ...patch } };
+  return { nodes: c.nodes.map((n, k) => (k === i - 1 ? { ...n, grade: { ...n.grade, ...patch } } : n)) };
+}
+
+/** Clip patch that appends a serial node at the end of the chain. */
+export function addGradeNode(c: Clip): Partial<Clip> {
+  return { nodes: [...(c.nodes || []), newGradeNode(`Node ${nodeCount(c) + 1}`)] };
+}
+
+/** Clip patch that deletes node `i` (node 1 can't be deleted: returns {}). */
+export function removeGradeNode(c: Clip, i: number): Partial<Clip> {
+  if (i <= 0 || !c.nodes?.[i - 1]) return {};
+  const nodes = c.nodes.filter((_, k) => k !== i - 1);
+  return { nodes: nodes.length ? nodes : undefined };
+}
+
+/** Clip patch that switches node `i` on or off. */
+export function setGradeNodeEnabled(c: Clip, i: number, enabled: boolean): Partial<Clip> {
+  if (i <= 0) return { color: { ...c.color, bypass: !enabled } };
+  if (!c.nodes?.[i - 1]) return {};
+  return { nodes: c.nodes.map((n, k) => (k === i - 1 ? { ...n, enabled, grade: { ...n.grade, bypass: false } } : n)) };
+}
+
+/** Copies of nodes with fresh ids (for paste / gallery / apply to all). */
+export function cloneGradeNodes(nodes?: GradeNode[]): GradeNode[] | undefined {
+  return nodes?.length ? nodes.map((n) => ({ ...n, id: uid(), grade: { ...n.grade } })) : undefined;
+}
+
+/**
+ * The grades the renderer applies to a clip, in order. With no active extra
+ * nodes this is just [clip.color] (or [] when bypassed), exactly as before nodes
+ * existed. Disabled, bypassed and neutral extra nodes are skipped, and so is a
+ * neutral/disabled node 1 when later nodes do the work.
+ */
+export function gradeChain(c: Clip): ColorGrade[] {
+  if (c.gradeBypass) return [];
+  const extra = (c.nodes || []).filter((n) => n.enabled && !n.grade.bypass && !isNeutralGrade(n.grade)).map((n) => n.grade);
+  if (!extra.length) return c.color.bypass ? [] : [c.color];
+  return c.color.bypass || isNeutralGrade(c.color) ? extra : [c.color, ...extra];
+}
+
+/** True when any node of the clip changes the image (for the "graded" dots). */
+export function clipHasGrade(c: Clip): boolean {
+  return !isNeutralGrade(c.color) || (c.nodes || []).some((n) => !isNeutralGrade(n.grade));
+}

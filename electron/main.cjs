@@ -9,6 +9,19 @@ const media = require('./media.cjs');
 const exporter = require('./export.cjs');
 const decoder = require('./decoder.cjs');
 const { ffmpegPath, ffprobePath } = require('./ffmpeg-paths.cjs');
+const recentLib = require('./recent.cjs');
+
+const TEST_MODE = process.env.MYVIDEO_TEST === '1';
+let recentStore = null;
+const recent = () => recentStore || (recentStore = recentLib.createRecentStore(path.join(app.getPath('userData'), 'recent-projects.json')));
+/** Records a project in the recent list (and the OS recent documents) and refreshes the menu. */
+function touchRecent(p, thumb) {
+  try {
+    recent().add({ path: p, name: recentLib.projectNameFromPath(p), thumb: thumb || undefined });
+    app.addRecentDocument(p);
+  } catch (e) { console.warn('[MyVideo] recent list:', e && e.message); }
+  buildMenu();
+}
 
 protocol.registerSchemesAsPrivileged([
   { scheme: 'media', privileges: { standard: true, secure: true, stream: true, supportFetchAPI: true, bypassCSP: true, corsEnabled: true } },
@@ -92,6 +105,17 @@ function createWindow() {
   });
 }
 
+function recentMenu(send) {
+  let items = [];
+  try { items = recent().list(); } catch (_) { /* not ready */ }
+  if (!items.length) return [{ label: 'No Recent Projects', enabled: false }];
+  return [
+    ...items.map((r) => ({ label: `${r.name}  —  ${path.dirname(r.path)}`, click: send(`openRecent:${r.path}`) })),
+    { type: 'separator' },
+    { label: 'Clear Recent Projects', click: () => { recent().clear(); app.clearRecentDocuments(); buildMenu(); } },
+  ];
+}
+
 function buildMenu() {
   const send = (cmd) => () => win && win.webContents.send('menu', cmd);
   const isMac = process.platform === 'darwin';
@@ -100,8 +124,11 @@ function buildMenu() {
     {
       label: 'File',
       submenu: [
+        { label: 'Project Manager…', accelerator: 'CmdOrCtrl+Shift+O', click: send('projects') },
+        { type: 'separator' },
         { label: 'New Project', accelerator: 'CmdOrCtrl+N', click: send('new') },
         { label: 'Open Project…', accelerator: 'CmdOrCtrl+O', click: send('open') },
+        { label: 'Open Recent', submenu: recentMenu(send) },
         { label: 'Save Project', accelerator: 'CmdOrCtrl+S', click: send('save') },
         { label: 'Save Project As…', accelerator: 'CmdOrCtrl+Shift+S', click: send('saveAs') },
         { type: 'separator' },
@@ -138,7 +165,7 @@ function buildMenu() {
 }
 
 function registerIpc() {
-  ipcMain.handle('app:info', () => ({ platform: process.platform, ffmpegPath, ffprobePath, userData: app.getPath('userData'), version: app.getVersion() }));
+  ipcMain.handle('app:info', () => ({ platform: process.platform, ffmpegPath, ffprobePath, userData: app.getPath('userData'), version: app.getVersion(), testMode: TEST_MODE }));
   ipcMain.handle('dialog:openMedia', async () => {
     const r = await dialog.showOpenDialog(win, {
       title: 'Import Media',
@@ -170,7 +197,7 @@ function registerIpc() {
     const r = await dialog.showSaveDialog(win, { title: 'Export', defaultPath: path.join(app.getPath('videos'), suggested), filters: [{ name: ext.toUpperCase(), extensions: [ext] }] });
     return r.canceled ? null : r.filePath;
   });
-  ipcMain.handle('project:save', async (_e, json, filePath) => {
+  ipcMain.handle('project:save', async (_e, json, filePath, thumb) => {
     let p = filePath;
     if (!p) {
       const r = await dialog.showSaveDialog(win, { title: 'Save Project', defaultPath: path.join(app.getPath('documents'), 'Untitled.myvideo'), filters: [{ name: 'MyVideo Project', extensions: ['myvideo'] }] });
@@ -178,14 +205,25 @@ function registerIpc() {
       p = r.filePath;
     }
     fs.writeFileSync(p, json);
-    app.addRecentDocument(p);
+    touchRecent(p, thumb);
     return p;
   });
   ipcMain.handle('project:open', async () => {
     const r = await dialog.showOpenDialog(win, { title: 'Open Project', properties: ['openFile'], filters: [{ name: 'MyVideo Project', extensions: ['myvideo', 'json'] }] });
     if (r.canceled) return null;
     const p = r.filePaths[0];
-    return { path: p, json: fs.readFileSync(p, 'utf8') };
+    const json = fs.readFileSync(p, 'utf8');
+    if (recentLib.looksLikeProject(json)) touchRecent(p);
+    return { path: p, json };
+  });
+  ipcMain.handle('recent:list', () => recent().listWithStatus());
+  ipcMain.handle('recent:remove', (_e, p) => { recent().remove(p); buildMenu(); return recent().listWithStatus(); });
+  ipcMain.handle('recent:clear', () => { recent().clear(); app.clearRecentDocuments(); buildMenu(); });
+  ipcMain.handle('recent:open', (_e, p) => {
+    if (!fs.existsSync(p)) throw new Error('The project file was moved or deleted');
+    const json = fs.readFileSync(p, 'utf8');
+    if (recentLib.looksLikeProject(json)) touchRecent(p);
+    return { path: p, json };
   });
   ipcMain.handle('project:autosave', (_e, json) => {
     fs.writeFileSync(path.join(app.getPath('userData'), 'autosave.myvideo'), json);

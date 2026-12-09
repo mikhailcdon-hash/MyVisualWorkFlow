@@ -4,6 +4,8 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 const invoke = (ch) => (...args) => ipcRenderer.invoke(ch, ...args);
 
 contextBridge.exposeInMainWorld('api', {
+  // True when launched by the automated UI test (scripts/e2e.mjs): no welcome screen etc.
+  testMode: process.env.MYVIDEO_TEST === '1',
   info: invoke('app:info'),
   openMediaDialog: invoke('dialog:openMedia'),
   openLutDialog: invoke('dialog:openLut'),
@@ -14,6 +16,10 @@ contextBridge.exposeInMainWorld('api', {
   openProject: invoke('project:open'),
   autosave: invoke('project:autosave'),
   loadAutosave: invoke('project:loadAutosave'),
+  recentList: invoke('recent:list'),
+  recentRemove: invoke('recent:remove'),
+  recentClear: invoke('recent:clear'),
+  recentOpen: invoke('recent:open'),
   exists: invoke('fs:exists'),
   probe: invoke('media:probe'),
   thumbnails: invoke('media:thumbnails'),

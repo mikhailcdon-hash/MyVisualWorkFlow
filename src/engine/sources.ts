@@ -6,6 +6,7 @@ import { mediaUrl } from '../api';
 import type { Layer, LayerSource } from './gl';
 import type { VisualItem } from './evaluate';
 import { titleCanvas, hexToRgb } from './titles';
+import { gradeChain } from '../model';
 
 export function playablePath(m: MediaItem) {
   return m.proxyPath || m.path;
@@ -51,12 +52,15 @@ export function staticLayer(item: VisualItem, p: Project, media: MediaItem | und
 
 export function baseLayer(item: VisualItem): Layer {
   const c = item.clip;
+  // serial color nodes: the first active grade is drawn as usual, the rest as extra passes
+  const chain = gradeChain(c);
   return {
     key: c.id + (item.role === 'outgoing' ? ':out' : ''),
     source: null,
     dirty: true,
     transform: c.transform,
-    grade: c.color,
+    grade: chain[0] ?? (c.color.bypass ? c.color : { ...c.color, bypass: true }),
+    nodes: chain.length > 1 ? chain.slice(1) : undefined,
     opacity: item.opacity,
     blend: c.blend,
     fadeColor: item.fadeColor,

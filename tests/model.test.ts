@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { baseClip, clearRange, clipEnd, formatTC, rippleShift, snapTime, splitClip, sourceTime } from '../src/model';
+import { baseClip, clearRange, clipEnd, formatTC, fromDb, offsetGainDb, rippleShift, rollEdit, rollPairs, slideEdit, snapTime, splitClip, sourceTime, VOL_MAX_DB, VOL_MIN_DB } from '../src/model';
 import { evaluateVisual, evaluateAudio } from '../src/engine/evaluate';
 import { newProject } from '../src/model';
 import { parseCube } from '../src/engine/lut';
@@ -174,5 +174,178 @@ describe('auto color', () => {
       const out = applyGrade(g, tgt(x));
       ref(x).forEach((v, c) => expect(Math.abs(out[c] - v)).toBeLessThan(0.03));
     }
+  });
+});
+
+describe('roll / slide edits', () => {
+  // two clips meeting at t=5 on t1: A shows source 0..5, B shows source 2..7 of a 10s file
+  const A = () => clip(0, 5, { id: 'A', in: 0 });
+  const B = () => clip(5, 5, { id: 'B', in: 2 });
+  const src10 = () => 10;
+
+  it('finds the edit point and linked partner cut', () => {
+    const a = A(), b = B();
+    const a2 = clip(0, 5, { id: 'a2', trackId: 't2', linkId: 'L1' });
+    const b2 = clip(5, 5, { id: 'b2', trackId: 't2', in: 2, linkId: 'L2' });
+    const all = [{ ...a, linkId: 'L1' }, { ...b, linkId: 'L2' }, a2, b2];
+    expect(rollPairs(all, 'A', 'r')).toEqual([{ left: 'A', right: 'B' }, { left: 'a2', right: 'b2' }]);
+    expect(rollPairs(all, 'B', 'l')).toEqual([{ left: 'A', right: 'B' }, { left: 'a2', right: 'b2' }]);
+    expect(rollPairs([a, b], 'A', 'l')).toEqual([]); // no neighbour at the head
+    expect(rollPairs([a, clip(6, 2, { id: 'C' })], 'A', 'r')).toEqual([]); // gap: not an edit point
+  });
+
+  it('rolls the cut: one clip longer, the neighbour shorter, nothing else moves', () => {
+    const c = clip(10, 2, { id: 'C' });
+    const { clips, delta } = rollEdit([A(), B(), c], [{ left: 'A', right: 'B' }], 1, 30, src10);
+    expect(delta).toBeCloseTo(1);
+    const [a, b, cc] = clips;
+    expect([a.start, a.duration]).toEqual([0, 6]);
+    expect(b.start).toBeCloseTo(6);
+    expect(b.in).toBeCloseTo(3);
+    expect(clipEnd(b)).toBeCloseTo(10);
+    expect(cc).toBe(c);
+  });
+
+  it('respects source limits and the 1-frame minimum', () => {
+    // right clip head can only go back by its in point (2s)
+    expect(rollEdit([A(), B()], [{ left: 'A', right: 'B' }], -4.9, 30, src10).delta).toBeCloseTo(-2);
+    // left clip tail limited by media length (10s, in 0) -> but right clip keeps 1 frame first
+    expect(rollEdit([A(), B()], [{ left: 'A', right: 'B' }], 20, 30, src10).delta).toBeCloseTo(5 - 1 / 30);
+    const shortMedia = (c: any) => (c.id === 'A' ? 6 : 10);
+    expect(rollEdit([A(), B()], [{ left: 'A', right: 'B' }], 3, 30, shortMedia).delta).toBeCloseTo(1);
+    // unlimited sources (titles / solids): only the 1-frame minimum applies
+    const r = rollEdit([clip(0, 5, { id: 'A', in: 0 }), clip(5, 5, { id: 'B', in: 0 })], [{ left: 'A', right: 'B' }], -10, 30);
+    expect(r.delta).toBeCloseTo(-(5 - 1 / 30));
+  });
+
+  it('accounts for speed and clamps all linked pairs together', () => {
+    const fast = clip(5, 5, { id: 'B', in: 2, speed: 2 }); // head can go back 1s of timeline
+    expect(rollEdit([A(), fast], [{ left: 'A', right: 'B' }], -3, 30, src10).delta).toBeCloseTo(-1);
+    const a2 = clip(0, 5, { id: 'a2', trackId: 't2' });
+    const b2 = clip(5, 5, { id: 'b2', trackId: 't2', in: 0.5 });
+    const out = rollEdit([A(), B(), a2, b2], [{ left: 'A', right: 'B' }, { left: 'a2', right: 'b2' }], -3, 30, src10);
+    expect(out.delta).toBeCloseTo(-0.5);
+    expect(out.clips.find((c) => c.id === 'b2')!.in).toBeCloseTo(0);
+    expect(out.clips.find((c) => c.id === 'B')!.in).toBeCloseTo(1.5);
+  });
+
+  it('keeps keyframes of the right clip in place on the timeline', () => {
+    const b = { ...B(), keyframes: { volume: [{ t: 0, v: 1, ease: 'linear' as const }, { t: 4, v: 0, ease: 'linear' as const }] } };
+    const out = rollEdit([A(), b], [{ left: 'A', right: 'B' }], 2, 30, src10).clips[1];
+    // the keyframe at timeline 9 is now 2s into the clip
+    expect(out.keyframes!.volume!.map((k) => k.t)).toEqual([0, 2]);
+    expect(out.keyframes!.volume![0].v).toBeCloseTo(0.5);
+  });
+
+  it('slides a clip between its neighbours keeping the track length', () => {
+    const p = clip(0, 4, { id: 'P' }), m = clip(4, 2, { id: 'M', in: 1 }), n = clip(6, 4, { id: 'N', in: 1 });
+    const r = slideEdit([p, m, n], ['M'], 1, 30, src10);
+    expect(r.delta).toBeCloseTo(1);
+    const [p2, m2, n2] = r.clips;
+    expect(p2.duration).toBeCloseTo(5);
+    expect([m2.start, m2.in, m2.duration]).toEqual([5, 1, 2]);
+    expect(n2.start).toBeCloseTo(7);
+    expect(n2.in).toBeCloseTo(2);
+    expect(clipEnd(n2)).toBeCloseTo(10);
+    // next clip's head can only go back by its in point (1s)
+    expect(slideEdit([p, m, n], ['M'], -3, 30, src10).delta).toBeCloseTo(-1);
+    // with no previous neighbour the clip can only move into empty space
+    expect(slideEdit([clip(0, 1, { id: 'Q' }), clip(3, 2, { id: 'M' }), clip(5, 2, { id: 'N', in: 5 })], ['M'], -5, 30, src10).delta).toBeCloseTo(-2);
+  });
+
+  it('offsets gain in dB within the rubber-band range', () => {
+    expect(offsetGainDb(1, 6)).toBeCloseTo(fromDb(6));
+    expect(offsetGainDb(1, 100)).toBeCloseTo(fromDb(VOL_MAX_DB));
+    expect(offsetGainDb(1, -100)).toBe(0);
+    expect(offsetGainDb(0, 10)).toBeCloseTo(fromDb(VOL_MIN_DB + 10));
+    expect(offsetGainDb(0.5, 0)).toBe(0.5);
+  });
+});
+
+// ---------- serial color nodes ----------
+import {
+  addGradeNode, clipHasGrade, cloneGradeNodes, defaultGrade as dGrade, gradeChain, isNeutralGrade, nodeCount, nodeEnabled, nodeGrade,
+  patchNodeGrade, removeGradeNode, setGradeNodeEnabled,
+} from '../src/model';
+import type { Clip as TClip } from '../src/types';
+
+describe('color nodes', () => {
+  const base = () => baseClip({ trackId: 't1', kind: 'media', name: 'c', start: 0, duration: 4 });
+  const apply = (c: TClip, patch: Partial<TClip>): TClip => ({ ...c, ...patch });
+
+  it('treats only identity grades as neutral', () => {
+    expect(isNeutralGrade(dGrade())).toBe(true);
+    expect(isNeutralGrade({ ...dGrade(), pivot: 0.3 })).toBe(true); // pivot alone does nothing
+    expect(isNeutralGrade({ ...dGrade(), exposure: 0.5 })).toBe(false);
+    expect(isNeutralGrade({ ...dGrade(), lift: [0, 0, 0.1, 0] })).toBe(false);
+    expect(isNeutralGrade({ ...dGrade(), lutId: 'builtin:teal-orange' })).toBe(false);
+    expect(isNeutralGrade({ ...dGrade(), curves: { y: [[0, 0], [0.5, 0.6], [1, 1]], r: [[0, 0], [1, 1]], g: [[0, 0], [1, 1]], b: [[0, 0], [1, 1]] } })).toBe(false);
+    // a window alone limits nothing
+    expect(isNeutralGrade({ ...dGrade(), window: { enabled: true, shape: 'circle', cx: 0.5, cy: 0.5, w: 0.5, h: 0.5, angle: 0, soft: 0.3, invert: false } })).toBe(true);
+  });
+
+  it('keeps the single-grade chain for clips without nodes (backwards compatible)', () => {
+    const c = base();
+    expect(nodeCount(c)).toBe(1);
+    expect(gradeChain(c)).toEqual([c.color]);
+    expect(gradeChain(c)[0]).toBe(c.color);
+    expect(gradeChain({ ...c, color: { ...c.color, bypass: true } })).toEqual([]);
+  });
+
+  it('adds, edits, disables and deletes serial nodes', () => {
+    let c = base();
+    c = apply(c, addGradeNode(c));
+    c = apply(c, addGradeNode(c));
+    expect(nodeCount(c)).toBe(3);
+    expect(c.nodes!.map((n) => n.label)).toEqual(['Node 2', 'Node 3']);
+    // neutral extra nodes are skipped by the renderer
+    expect(gradeChain(c)).toEqual([c.color]);
+    c = apply(c, patchNodeGrade(c, 2, { saturation: 0.5 }));
+    c = apply(c, patchNodeGrade(c, 0, { exposure: 1 }));
+    expect(nodeGrade(c, 0).exposure).toBe(1);
+    expect(nodeGrade(c, 1).saturation).toBe(1);
+    expect(nodeGrade(c, 2).saturation).toBe(0.5);
+    expect(gradeChain(c).map((g) => [g.exposure, g.saturation])).toEqual([[1, 1], [0, 0.5]]);
+    // disable node 3, then node 1
+    c = apply(c, setGradeNodeEnabled(c, 2, false));
+    expect(nodeEnabled(c, 2)).toBe(false);
+    expect(gradeChain(c)).toEqual([c.color]);
+    c = apply(c, setGradeNodeEnabled(c, 2, true));
+    c = apply(c, setGradeNodeEnabled(c, 0, false));
+    expect(nodeEnabled(c, 0)).toBe(false);
+    expect(gradeChain(c).map((g) => g.saturation)).toEqual([0.5]);
+    c = apply(c, setGradeNodeEnabled(c, 0, true));
+    // whole-clip bypass
+    expect(gradeChain({ ...c, gradeBypass: true })).toEqual([]);
+    expect(clipHasGrade(c)).toBe(true);
+    // node 1 can't be deleted; deleting the last extra node clears the list
+    expect(removeGradeNode(c, 0)).toEqual({});
+    c = apply(c, removeGradeNode(c, 1));
+    expect(nodeCount(c)).toBe(2);
+    expect(nodeGrade(c, 1).saturation).toBe(0.5);
+    c = apply(c, removeGradeNode(c, 1));
+    expect(c.nodes).toBeUndefined();
+    // out-of-range node indexes fall back to node 1
+    expect(nodeGrade(c, 5)).toBe(c.color);
+    expect(patchNodeGrade(c, 5, { hue: 10 }).color!.hue).toBe(10);
+  });
+
+  it('drops a neutral node 1 when later nodes do the work', () => {
+    let c = base();
+    c = apply(c, addGradeNode(c));
+    c = apply(c, patchNodeGrade(c, 1, { contrast: 1.3 }));
+    expect(gradeChain(c).map((g) => g.contrast)).toEqual([1.3]);
+    expect(clipHasGrade(c)).toBe(true);
+    expect(clipHasGrade(base())).toBe(false);
+  });
+
+  it('clones nodes with fresh ids for paste / stills', () => {
+    let c = base();
+    c = apply(c, addGradeNode(c));
+    const copy = cloneGradeNodes(c.nodes)!;
+    expect(copy[0].id).not.toBe(c.nodes![0].id);
+    expect(copy[0].grade).toEqual(c.nodes![0].grade);
+    expect(cloneGradeNodes(undefined)).toBeUndefined();
+    expect(cloneGradeNodes([])).toBeUndefined();
   });
 });

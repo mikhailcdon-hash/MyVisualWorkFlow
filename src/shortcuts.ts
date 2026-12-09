@@ -31,6 +31,10 @@ export const SHORTCUTS: [string, string][] = [
   ['F12 / Shift+F12', 'Place Source clip on top / append to end'],
   ['Q', 'Toggle Source / Timeline viewer'],
   ['Alt+drag clip', 'Duplicate while dragging'],
+  ['Alt+drag edit point', 'Roll edit: move the cut between two touching clips (linked audio follows)'],
+  ['Alt+drag in Slip mode', 'Slide: move a clip between its neighbours (they trim to fit)'],
+  ['Drag audio volume line', 'Change clip volume in dB (moves all volume keyframes together)'],
+  ['Alt+click volume line', 'Add a volume keyframe'],
   ['Alt+drag slider', 'Fine adjustment'],
   ['?', 'Show this list'],
 ];

@@ -1,10 +1,12 @@
 // Multi-track timeline: ruler, track headers, clips (with thumbnails and
 // waveforms), playhead, markers, and all the mouse editing: move, trim,
-// ripple trim, blade, fades, marquee select, drag-and-drop from the media pool.
+// ripple trim, roll (Alt+drag an edit point), slip / slide, blade, fades,
+// audio volume rubber band, marquee select, drag-and-drop from the media pool.
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore, withLinked } from '../store';
 import type { Clip, MediaItem, Project, Track } from '../types';
-import { clearRange, clipEnd, defaultGrade, keyframeTimes, shiftKeyframes, formatTC, projectDuration, snapFrame, snapTime } from '../model';
+import { clearRange, clipEnd, defaultGrade, keyframeTimes, shiftKeyframes, formatTC, projectDuration, snapFrame, snapTime, maxSourceDuration, offsetGainDb, propAt, rollEdit, rollPairs, setKeyframe, slideEdit, toDb, VOL_MAX_DB, VOL_MIN_DB } from '../model';
+import type { RollPair } from '../model';
 import { mediaUrl } from '../api';
 import { Icon, IconButton } from './ui';
 import { freezeFrame, reverseClip } from '../tools';
@@ -35,6 +37,9 @@ type Drag =
   | { kind: 'fade'; clipId: string; which: 'in' | 'out' }
   | { kind: 'slip'; clipId: string; startX: number; ids: string[] }
   | { kind: 'trans'; clipId: string }
+  | { kind: 'roll'; clipId: string; startX: number; cut: number; pairs: RollPair[]; ids: string[] }
+  | { kind: 'slide'; clipId: string; startX: number; ids: string[] }
+  | { kind: 'vol'; clipId: string; startY: number; pxPerDb: number }
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number }
   | { kind: 'scrub' };
 
@@ -141,6 +146,13 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
       setDrag({ kind: 'trans', clipId });
       return;
     }
+    if (tool === 'slip' && e.altKey) {
+      // Slide: move the clip between its neighbours (they get trimmed to fit)
+      if (!s.selection.includes(clipId)) s.selectClip(clipId, false);
+      s.beginEdit();
+      setDrag({ kind: 'slide', clipId, startX: e.clientX, ids: withLinked(s.project, [clipId]) });
+      return;
+    }
     if (tool === 'slip' && clip.kind === 'media') {
       if (!s.selection.includes(clipId)) s.selectClip(clipId, false);
       s.beginEdit();
@@ -152,8 +164,35 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
       s.splitAt(pts, [clipId]);
       return;
     }
+    const vol = target.closest('[data-vol]') as SVGElement | null;
+    if (vol && (tool === 'select' || tool === 'trim')) {
+      if (!s.selection.includes(clipId)) s.selectClip(clipId, false);
+      if (e.altKey) {
+        // Alt+click on the volume line: add a keyframe with the current value
+        const lt = Math.min(clip.duration, Math.max(0, snapFrame(t - clip.start, p.fps)));
+        const v = propAt(clip, 'volume', clip.start + lt);
+        s.commit((pr) => ({ ...pr, clips: pr.clips.map((x) => (x.id === clipId ? setKeyframe(x, 'volume', lt, v) : x)) }));
+        return;
+      }
+      const bandH = Number(vol.dataset.vol) || 30;
+      s.beginEdit();
+      setDrag({ kind: 'vol', clipId, startY: e.clientY, pxPerDb: bandH / (VOL_MAX_DB - VOL_MIN_DB) });
+      return;
+    }
     const edge = target.closest('[data-edge]') as HTMLElement | null;
     if (!s.selection.includes(clipId) || e.shiftKey) s.selectClip(clipId, e.shiftKey);
+    if (edge && e.altKey) {
+      // Roll: Alt+drag an edit point (two touching clips) moves the cut
+      const side = edge.dataset.edge as 'l' | 'r';
+      const locked = new Set(s.project.tracks.filter((x) => x.locked).map((x) => x.id));
+      const trackOf = (id: string) => s.project.clips.find((x) => x.id === id)?.trackId || '';
+      const pairs = rollPairs(s.project.clips, clipId, side).filter((pr) => !locked.has(trackOf(pr.left)));
+      if (pairs.length) {
+        s.beginEdit();
+        setDrag({ kind: 'roll', clipId, startX: e.clientX, cut: side === 'r' ? clipEnd(clip) : clip.start, pairs, ids: pairs.flatMap((pr) => [pr.left, pr.right]) });
+        return;
+      }
+    }
     if (edge) {
       s.beginEdit();
       setDrag({ kind: 'trim', clipId, edge: edge.dataset.edge as 'l' | 'r', startX: e.clientX, ripple: tool === 'trim' });
@@ -207,6 +246,57 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
       const v = snapFrame(Math.max(1 / fps, Math.min(max, t - c.start)), fps);
       s.previewEdit((b) => ({ ...b, clips: b.clips.map((x) => (x.id === c.id ? { ...x, transitionIn: { ...x.transitionIn!, duration: v } } : x)) }));
       setHint({ x: e.clientX, y: e.clientY, text: `${c.transitionIn.type} ${v.toFixed(2)}s` });
+      return;
+    }
+    const srcOf = (c: Clip) => maxSourceDuration(c, base.media.find((m) => m.id === c.mediaId));
+    const signTC = (d: number) => `${d >= 0 ? '+' : '−'}${formatTC(Math.abs(d), fps)}`;
+    if (drag.kind === 'roll') {
+      let nt = drag.cut + (e.clientX - drag.startX) / zoom;
+      let snapAt: number | null = null;
+      if (tol) { const r = snapTime(nt, snapPoints(new Set(drag.ids)), tol); if (r.snapped) { nt = r.t; snapAt = r.t; } }
+      if (snapAt == null) nt = snapFrame(nt, fps);
+      const res = rollEdit(base.clips, drag.pairs, nt - drag.cut, fps, srcOf);
+      s.previewEdit((b) => ({ ...b, clips: res.clips }));
+      setSnapLine(snapAt != null && Math.abs(drag.cut + res.delta - snapAt) < 1e-6 ? snapAt : null);
+      setHint({ x: e.clientX, y: e.clientY, text: `Roll ${signTC(res.delta)}${drag.pairs.length > 1 ? `  ·  ${drag.pairs.length} tracks` : ''}` });
+      return;
+    }
+    if (drag.kind === 'slide') {
+      const c = base.clips.find((x) => x.id === drag.clipId)!;
+      const group = base.clips.filter((x) => drag.ids.includes(x.id));
+      let dt = (e.clientX - drag.startX) / zoom;
+      let snapAt: number | null = null;
+      if (tol) {
+        // neighbours' touching edges move with the slide, so don't snap to them
+        const excl = new Set(drag.ids);
+        for (const g of group) for (const x of base.clips) if (x.trackId === g.trackId && (Math.abs(clipEnd(x) - g.start) < 1e-3 || Math.abs(x.start - clipEnd(g)) < 1e-3)) excl.add(x.id);
+        const pts = snapPoints(excl);
+        const a = snapTime(c.start + dt, pts, tol), b = snapTime(clipEnd(c) + dt, pts, tol);
+        if (a.snapped && (!b.snapped || Math.abs(a.t - c.start - dt) <= Math.abs(b.t - clipEnd(c) - dt))) { dt = a.t - c.start; snapAt = a.t; }
+        else if (b.snapped) { dt = b.t - clipEnd(c); snapAt = b.t; }
+      }
+      if (snapAt == null) dt = snapFrame(dt, fps);
+      const res = slideEdit(base.clips, drag.ids, dt, fps, srcOf);
+      s.previewEdit((b) => ({ ...b, clips: res.clips }));
+      setSnapLine(snapAt != null && Math.abs(res.delta - dt) < 1e-6 ? snapAt : null);
+      setHint({ x: e.clientX, y: e.clientY, text: `Slide ${signTC(res.delta)}  ·  start ${formatTC(c.start + res.delta, fps)}` });
+      return;
+    }
+    if (drag.kind === 'vol') {
+      const c = base.clips.find((x) => x.id === drag.clipId)!;
+      const db = Math.round((-(e.clientY - drag.startY) / drag.pxPerDb) * 10) / 10;
+      const kfs = c.keyframes?.volume;
+      if (kfs?.length) {
+        // keyframed volume: offset the whole curve by the same amount of dB
+        const volume = kfs.map((k) => ({ ...k, v: offsetGainDb(k.v, db) }));
+        s.previewEdit((b) => ({ ...b, clips: b.clips.map((x) => (x.id === c.id ? { ...x, keyframes: { ...x.keyframes, volume } } : x)) }));
+        setHint({ x: e.clientX, y: e.clientY, text: `Volume ${fmtDb(db)} (all keyframes)` });
+      } else {
+        let g = offsetGainDb(c.volume, db);
+        if (snapping && g > 0 && Math.abs(toDb(g)) < 0.35) g = 1; // gentle snap to 0 dB
+        s.previewEdit((b) => ({ ...b, clips: b.clips.map((x) => (x.id === c.id ? { ...x, volume: g } : x)) }));
+        setHint({ x: e.clientX, y: e.clientY, text: `Volume ${g <= 0 ? '−∞ dB' : fmtDb(toDb(g))}` });
+      }
       return;
     }
     if (drag.kind === 'move') {
@@ -398,7 +488,7 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
             </div>
           </div>
           <div
-            className="tl-lanes"
+            className={`tl-lanes tool-${tool}`}
             ref={(el) => { (lanesRef as any).current = el; (viewRef as any).current = el; }}
             style={{ cursor }}
             onWheel={onWheel}
@@ -475,6 +565,7 @@ function ClipView({ clip: c, row, zoom, scrollX, viewW, selected, media, wave }:
     >
       {kind === 'video' || kind === 'image' ? <Thumbs clip={c} media={media} w={w} h={row.h - 20} x={x} viewW={viewW} /> : null}
       {kind === 'audio' && wave && media ? <Waveform clip={c} wave={wave} w={w} h={row.h - 18} x={x} viewW={viewW} /> : null}
+      {kind === 'audio' && <VolumeLine clip={c} w={w} h={row.h - 4} x={x} viewW={viewW} zoom={zoom} />}
       {kind === 'solid' && <div className="clip-solid" style={{ background: c.solidColor }} />}
       <div className="clip-name">
         {c.linkId && <span className="clip-link">⛓</span>}
@@ -494,6 +585,51 @@ function ClipView({ clip: c, row, zoom, scrollX, viewW, selected, media, wave }:
       {w > 18 && <div data-edge="l" className="clip-edge l" style={{ width: EDGE_PX }} />}
       {w > 18 && <div data-edge="r" className="clip-edge r" style={{ width: EDGE_PX }} />}
     </div>
+  );
+}
+
+const fmtDb = (db: number) => `${db >= 0 ? '+' : '−'}${Math.abs(db).toFixed(1)} dB`;
+const VOL_TOP = 15, VOL_BOTTOM = 3;
+
+/**
+ * Volume "rubber band" over an audio clip: the clip gain (or its keyframed
+ * curve) on a dB scale from VOL_MIN_DB (bottom) to VOL_MAX_DB (top). The wide
+ * transparent stroke (data-vol = band height in px) is the drag target.
+ */
+function VolumeLine({ clip: c, w, h, x, viewW, zoom }: { clip: Clip; w: number; h: number; x: number; viewW: number; zoom: number }) {
+  const bandH = Math.max(8, h - 2 - VOL_TOP - VOL_BOTTOM);
+  const visL = Math.max(0, -x), visR = Math.min(w, viewW - x);
+  if (visR <= visL || w < 6) return null;
+  const yOf = (g: number) => {
+    const db = g <= 0 ? VOL_MIN_DB : Math.max(VOL_MIN_DB, Math.min(VOL_MAX_DB, toDb(g)));
+    return ((VOL_MAX_DB - db) / (VOL_MAX_DB - VOL_MIN_DB)) * bandH;
+  };
+  const kfs = c.keyframes?.volume?.length ? c.keyframes.volume : null;
+  const width = visR - visL;
+  let d: string;
+  if (!kfs) {
+    const y = yOf(c.volume).toFixed(1);
+    d = `M0 ${y} L${width.toFixed(1)} ${y}`;
+  } else {
+    // sample the interpolated curve (linear gain looks curved on a dB scale) plus exact keyframe positions
+    const xs: number[] = [];
+    for (let px = visL; px < visR; px += 3) xs.push(px);
+    xs.push(visR);
+    for (const k of kfs) { const px = k.t * zoom; if (px >= visL && px <= visR) xs.push(px, Math.min(visR, px + 0.01)); }
+    xs.sort((a, b) => a - b);
+    d = 'M' + xs.map((px) => `${(px - visL).toFixed(2)} ${yOf(propAt(c, 'volume', c.start + px / zoom)).toFixed(1)}`).join(' L');
+  }
+  return (
+    <svg className="clip-vol" style={{ left: visL, top: VOL_TOP, width, height: bandH }}>
+      <line className="clip-vol-zero" x1={0} x2={width} y1={yOf(1)} y2={yOf(1)} />
+      <path className="clip-vol-hit" d={d} data-vol={bandH}>
+        <title>Volume: drag up/down to change (keyframes move together) · Alt+click to add a keyframe</title>
+      </path>
+      <path className="clip-vol-line" d={d} />
+      {kfs?.filter((k) => k.t * zoom >= visL - 3 && k.t * zoom <= visR + 3).map((k) => (
+        <circle key={k.t} className="clip-vol-kf" cx={k.t * zoom - visL} cy={yOf(k.v)} r={2.5} />
+      ))}
+    </svg>
   );
 }
 
@@ -702,10 +838,10 @@ function TimelineToolbar({ onFit }: { onFit: () => void }) {
   return (
     <div className="tl-toolbar">
       <div className="tl-tools">
-        <IconButton icon="select" title="Selection mode (A)" active={tool === 'select'} onClick={() => set({ tool: 'select' })} />
+        <IconButton icon="select" title="Selection mode (A) · Alt+drag an edit point between two clips to roll the cut" active={tool === 'select'} onClick={() => set({ tool: 'select' })} />
         <IconButton icon="trim" title="Ripple trim mode (T)" active={tool === 'trim'} onClick={() => set({ tool: 'trim' })} />
         <IconButton icon="blade" title="Blade mode (B)" active={tool === 'blade'} onClick={() => set({ tool: 'blade' })} />
-        <button className={`tl-text-btn ${tool === 'slip' ? 'active' : ''}`} title="Slip mode (Y): drag a clip to change which part of the source it shows, without moving it" onClick={() => set({ tool: 'slip' })}>Slip</button>
+        <button className={`tl-text-btn ${tool === 'slip' ? 'active' : ''}`} title="Slip mode (Y): drag a clip to change which part of the source it shows, without moving it. Alt+drag to slide the clip between its neighbours" onClick={() => set({ tool: 'slip' })}>Slip</button>
         <span className="tl-sep" />
         <IconButton icon="scissors" title="Split at playhead (Cmd+B)" onClick={() => st().splitAt(st().playhead, sel.length ? sel : undefined)} />
         <IconButton icon="magnet" title="Snapping (N)" active={snapping} onClick={() => set({ snapping: !snapping })} />
@@ -758,7 +894,7 @@ function ClipMenu({ x, y, clipId, onClose }: { x: number; y: number; clipId: str
       {item('Speed 50%', () => changeSpeed(sel, 0.5))}
       {item('Speed 100%', () => changeSpeed(sel, 1))}
       {item('Speed 200%', () => changeSpeed(sel, 2))}
-      {item('Reset Color Grade', () => s.updateClips(sel, () => ({ color: defaultGrade() })))}
+      {item('Reset Color Grade', () => s.updateClips(sel, () => ({ color: defaultGrade(), nodes: undefined, gradeBypass: undefined })))}
       <div className="menu-sep" />
       <div className="menu-colors">
         {labels.map((l) => (

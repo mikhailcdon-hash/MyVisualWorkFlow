@@ -1,10 +1,15 @@
 // Color page: viewer + scopes on top, clip strip, then the primary color wheels
 // (Lift / Gamma / Gain / Offset), primary adjustments and the LUT browser.
+// A clip's grade is a serial chain of nodes (01 → 02 → …); the wheels, tabs,
+// LUT list and on-viewer window edit the node selected in the node strip.
 import React, { useEffect, useRef, useState } from 'react';
 import { useStore } from '../store';
-import type { Clip, ColorGrade } from '../types';
+import type { Clip, ColorGrade, GradeNode, Still } from '../types';
 import { api, mediaUrl } from '../api';
-import { defaultGrade, formatTC } from '../model';
+import {
+  addGradeNode, clipHasGrade, cloneGradeNodes, defaultGrade, formatTC, isNeutralGrade, nodeCount, nodeEnabled, nodeGrade,
+  removeGradeNode, setGradeNodeEnabled,
+} from '../model';
 import { builtinLuts, parseCube, registerLut } from '../engine/lut';
 import Viewer from './Viewer';
 import { getEngine } from '../engine/preview';
@@ -14,7 +19,10 @@ import { Section, Slider } from './ui';
 import CurvesEditor from './CurvesEditor';
 import { autoBalanceGrade, clipStats, matchGrade } from '../colorMatch';
 
-let gradeClipboard: ColorGrade | null = null;
+// Copied grade: node 1 plus any extra serial nodes
+let gradeClipboard: { color: ColorGrade; nodes?: GradeNode[] } | null = null;
+
+type UpGrade = (patch: Partial<ColorGrade>, live?: boolean) => void;
 
 export default function ColorPage() {
   const sel = useStore((s) => s.selection);
@@ -52,7 +60,7 @@ function ClipStrip({ selectedId }: { selectedId?: string }) {
       {clips.length === 0 && <div className="dim small" style={{ padding: 12 }}>No video clips on the timeline yet.</div>}
       {clips.map((c, i) => {
         const m = c.mediaId ? p.media.find((x) => x.id === c.mediaId) : undefined;
-        const graded = JSON.stringify(c.color) !== JSON.stringify({ ...defaultGrade(), pivot: c.color.pivot });
+        const graded = clipHasGrade(c);
         return (
           <div key={c.id} className={`strip-item ${c.id === selectedId ? 'selected' : ''}`}
             onClick={() => useStore.setState({ selection: [c.id], playhead: c.start + Math.min(c.duration / 2, 1), playing: false })}>
@@ -66,9 +74,12 @@ function ClipStrip({ selectedId }: { selectedId?: string }) {
 }
 
 function GradePanel({ clip: c }: { clip: Clip }) {
-  const g = c.color;
+  // the node being edited (clamped: the selected clip may have fewer nodes)
+  const selNode = useStore((s) => s.colorNode);
+  const ni = Math.min(selNode, nodeCount(c) - 1);
+  const g = nodeGrade(c, ni);
   const [tab, setTab] = useState<'primaries' | 'curves' | 'qualifier' | 'window' | 'effects'>('primaries');
-  const up = (patch: Partial<ColorGrade>, live?: boolean) => useStore.getState().updateGrade(c.id, patch, live);
+  const up: UpGrade = (patch, live) => useStore.getState().updateNodeGrade(c.id, ni, patch, live);
   return (
     <div className="grade-panel">
       <div className="wheels">
@@ -78,12 +89,13 @@ function GradePanel({ clip: c }: { clip: Clip }) {
         <ColorWheel label="Offset" value={g.offset} range={0.25} masterRange={0.5} onChange={(v, l) => up({ offset: v }, l)} />
       </div>
       <div className="primaries">
+        <NodeStrip clip={c} node={ni} />
         <div className="grade-tabs">
           {(['primaries', 'curves', 'qualifier', 'window', 'effects'] as const).map((t) => (
             <button key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>{t[0].toUpperCase() + t.slice(1)}</button>
           ))}
           <span style={{ flex: 1 }} />
-          <GradeActions clip={c} />
+          <GradeActions clip={c} node={ni} />
         </div>
         {tab === 'primaries' && (
           <div className="prim-grid">
@@ -100,8 +112,8 @@ function GradePanel({ clip: c }: { clip: Clip }) {
           </div>
         )}
         {tab === 'curves' && <CurvesEditor value={g.curves} onChange={(cv, l) => up({ curves: cv }, l)} />}
-        {tab === 'qualifier' && <QualifierPanel clip={c} />}
-        {tab === 'window' && <WindowPanel clip={c} />}
+        {tab === 'qualifier' && <QualifierPanel g={g} up={up} />}
+        {tab === 'window' && <WindowPanel g={g} up={up} />}
         {tab === 'effects' && (
           <div className="prim-grid">
             <Slider label="Blur" value={g.blur ?? 0} min={0} max={30} step={0.1} def={0} unit=" px" onChange={(v, l) => up({ blur: v }, l)} />
@@ -111,13 +123,50 @@ function GradePanel({ clip: c }: { clip: Clip }) {
           </div>
         )}
       </div>
-      <LutPanel clip={c} />
+      <LutPanel clip={c} g={g} up={up} />
     </div>
   );
 }
 
-function GradeActions({ clip: c }: { clip: Clip }) {
+/** Serial node chain 01 → 02 → … with "+" to append; click a node to edit it. */
+function NodeStrip({ clip: c, node: ni }: { clip: Clip; node: number }) {
+  const n = nodeCount(c);
+  const select = (i: number) => useStore.setState({ colorNode: i });
+  const edit = (patch: Partial<Clip>) => useStore.getState().updateClip(c.id, patch);
+  const on = nodeEnabled(c, ni);
+  return (
+    <div className="node-strip">
+      <span className="node-strip-title" title="Serial color nodes: each node grades the result of the node before it">Nodes</span>
+      {Array.from({ length: n }, (_, i) => {
+        const label = i === 0 ? 'Node 1 (clip grade)' : c.nodes![i - 1].label;
+        const enabled = nodeEnabled(c, i);
+        return (
+          <React.Fragment key={i === 0 ? 'node-1' : c.nodes![i - 1].id}>
+            {i > 0 && <span className="node-link" />}
+            <button className={`node-box ${i === ni ? 'selected' : ''} ${enabled ? '' : 'off'}`} onClick={() => select(i)}
+              title={`${label}${enabled ? '' : ' (disabled)'}: click to edit this node with the wheels, tabs, LUTs and window`}>
+              {String(i + 1).padStart(2, '0')}
+              {!isNeutralGrade(nodeGrade(c, i)) && <span className="node-dot" />}
+            </button>
+          </React.Fragment>
+        );
+      })}
+      <button className="node-add" title="Add a serial node at the end of the chain (it grades the result of the previous nodes)"
+        onClick={() => { edit(addGradeNode(c)); select(n); }}>+</button>
+      <span style={{ flex: 1 }} />
+      <button className={`small-btn ${on ? '' : 'active'}`} title={on ? `Disable node ${ni + 1} (skip its correction)` : `Enable node ${ni + 1}`}
+        onClick={() => edit(setGradeNodeEnabled(c, ni, !on))}>{on ? 'Node on' : 'Node off'}</button>
+      <button className="small-btn" disabled={ni === 0} title={ni === 0 ? "Node 1 is the clip's base grade and can't be deleted" : `Delete node ${ni + 1}`}
+        onClick={() => { edit(removeGradeNode(c, ni)); select(ni - 1); }}>Delete node</button>
+    </div>
+  );
+}
+
+function GradeActions({ clip: c, node: ni }: { clip: Clip; node: number }) {
   const s = useStore.getState();
+  const g = nodeGrade(c, ni);
+  const setNode = (grade: ColorGrade) => useStore.getState().updateNodeGrade(c.id, ni, grade);
+  const nodeName = nodeCount(c) > 1 ? ` (node ${ni + 1})` : '';
   const [, force] = useState(0);
   const [busy, setBusy] = useState(false);
   const p = useStore((st) => st.project);
@@ -125,39 +174,46 @@ function GradeActions({ clip: c }: { clip: Clip }) {
   const matchable = p.clips.filter((x) => vt.has(x.trackId) && x.kind === 'media' && x.id !== c.id).sort((a, b) => a.start - b.start);
   return (
     <div className="grade-actions">
-      <button className={`small-btn ${c.color.bypass ? 'active' : ''}`} title="Bypass grade (compare before/after)" onClick={() => s.updateGrade(c.id, { bypass: !c.color.bypass })}>Bypass</button>
-      <button className="small-btn" title="Copy this grade" onClick={() => { gradeClipboard = { ...c.color, bypass: false }; force((x) => x + 1); s.toast('Grade copied'); }}>Copy</button>
-      <button className="small-btn" disabled={!gradeClipboard} title="Paste grade onto selected clips" onClick={() => gradeClipboard && s.updateClips(s.selection, () => ({ color: { ...gradeClipboard! } }))}>Paste</button>
-      <button className="small-btn" title="Apply this grade to every video clip" onClick={() => {
+      <button className={`small-btn ${c.gradeBypass ? 'active' : ''}`} title="Bypass all nodes of this clip (compare before/after)" onClick={() => s.updateClip(c.id, { gradeBypass: c.gradeBypass ? undefined : true })}>Bypass</button>
+      <button className="small-btn" title="Copy this clip's grade (all nodes)" onClick={() => {
+        gradeClipboard = { color: { ...c.color, bypass: false }, nodes: c.nodes };
+        force((x) => x + 1);
+        s.toast(c.nodes?.length ? `Grade copied (${nodeCount(c)} nodes)` : 'Grade copied');
+      }}>Copy</button>
+      <button className="small-btn" disabled={!gradeClipboard} title="Paste the copied grade (all nodes) onto the selected clips" onClick={() => {
+        const cb = gradeClipboard;
+        if (cb) s.updateClips(s.selection, () => ({ color: { ...cb.color }, nodes: cloneGradeNodes(cb.nodes) }));
+      }}>Paste</button>
+      <button className="small-btn" title="Apply this clip's grade (all nodes) to every video clip" onClick={() => {
         const vt = new Set(s.project.tracks.filter((t) => t.kind === 'video').map((t) => t.id));
-        s.updateClips(s.project.clips.filter((x) => vt.has(x.trackId) && x.kind === 'media').map((x) => x.id), () => ({ color: { ...c.color } }));
+        s.updateClips(s.project.clips.filter((x) => vt.has(x.trackId) && x.kind === 'media').map((x) => x.id), () => ({ color: { ...c.color }, nodes: cloneGradeNodes(c.nodes) }));
         s.toast('Grade applied to all video clips', 'success');
       }}>Apply to all</button>
-      <button className="small-btn" title="Auto color: set black/white points per channel and neutralize the midtones" disabled={busy} onClick={async () => {
+      <button className="small-btn" title={`Auto color: set black/white points per channel and neutralize the midtones${nodeName}`} disabled={busy} onClick={async () => {
         setBusy(true);
         try {
           const st = await clipStats(s.project, c, useStore.getState().playhead);
-          if (st) { useStore.getState().updateGrade(c.id, autoBalanceGrade(st, c.color)); s.toast('Auto color applied', 'success'); }
+          if (st) { setNode(autoBalanceGrade(st, g)); s.toast(`Auto color applied${nodeName}`, 'success'); }
         } catch (e: any) { s.toast(`Auto color failed: ${e.message || e}`, 'error'); } finally { setBusy(false); }
       }}>Auto</button>
-      <select className="match-select" value="" disabled={busy} title="Shot match: make this clip look like another clip" onChange={async (e) => {
+      <select className="match-select" value="" disabled={busy} title={`Shot match: make this clip look like another clip${nodeName}`} onChange={async (e) => {
         const ref = s.project.clips.find((x) => x.id === e.target.value);
         if (!ref) return;
         setBusy(true);
         try {
           const [a, b] = await Promise.all([clipStats(s.project, c), clipStats(s.project, ref)]);
-          if (a && b) { useStore.getState().updateGrade(c.id, matchGrade(a, b, ref.color)); s.toast(`Matched to ${ref.name}`, 'success'); }
+          if (a && b) { setNode(matchGrade(a, b, ref.color)); s.toast(`Matched to ${ref.name}${nodeName}`, 'success'); }
         } catch (err: any) { s.toast(`Shot match failed: ${err.message || err}`, 'error'); } finally { setBusy(false); }
       }}>
         <option value="">Match to…</option>
         {matchable.map((x, i) => <option key={x.id} value={x.id}>{String(i + 1).padStart(2, '0')} {x.name}</option>)}
       </select>
-      <button className="small-btn" title="Reset grade" onClick={() => s.updateGrade(c.id, defaultGrade())}>Reset</button>
+      <button className="small-btn" title={`Reset the grade of node ${ni + 1}`} onClick={() => setNode(defaultGrade())}>Reset</button>
     </div>
   );
 }
 
-function LutPanel({ clip: c }: { clip: Clip }) {
+function LutPanel({ clip: c, g, up }: { clip: Clip; g: ColorGrade; up: UpGrade }) {
   const [tab, setTab] = useState<'luts' | 'gallery'>('luts');
   return (
     <div className="lut-panel">
@@ -165,7 +221,7 @@ function LutPanel({ clip: c }: { clip: Clip }) {
         <button className={tab === 'luts' ? 'active' : ''} onClick={() => setTab('luts')}>LUTs</button>
         <button className={tab === 'gallery' ? 'active' : ''} onClick={() => setTab('gallery')}>Gallery</button>
       </div>
-      {tab === 'luts' ? <LutList clip={c} /> : <Gallery clip={c} />}
+      {tab === 'luts' ? <LutList g={g} up={up} /> : <Gallery clip={c} />}
     </div>
   );
 }
@@ -194,12 +250,13 @@ function Gallery({ clip: c }: { clip: Clip }) {
     }
     const thumb = grabThumb();
     if (split != null) useStore.setState({ compareSplit: split });
-    s.addStill({ id: Math.random().toString(36).slice(2, 10), name: `Look ${n}`, grade: { ...c.color, bypass: false }, thumb, created: Date.now() });
+    s.addStill({ id: Math.random().toString(36).slice(2, 10), name: `Look ${n}`, grade: { ...c.color, bypass: false }, nodes: cloneGradeNodes(c.nodes), thumb, created: Date.now() });
     s.toast(`Saved grade as "Look ${n}"`, 'success');
   };
-  const apply = (g: ColorGrade) => {
+  // a still is the whole look: node 1 plus its serial nodes
+  const apply = (st: Still) => {
     const ids = s.selection.length ? s.selection : [c.id];
-    s.updateClips(ids, () => ({ color: { ...g } }));
+    s.updateClips(ids, () => ({ color: { ...st.grade }, nodes: cloneGradeNodes(st.nodes) }));
   };
   return (
     <div className="gallery">
@@ -210,7 +267,7 @@ function Gallery({ clip: c }: { clip: Clip }) {
       <div className="gallery-grid">
         {stills.length === 0 && <div className="dim small" style={{ padding: 8 }}>No stills yet. Grade a clip, then press Grab Still.</div>}
         {stills.map((st) => (
-          <div key={st.id} className="still" title={`Apply "${st.name}"`} onClick={() => apply(st.grade)}>
+          <div key={st.id} className="still" title={`Apply "${st.name}"${st.nodes?.length ? ` (${st.nodes.length + 1} nodes)` : ''}`} onClick={() => apply(st)}>
             {st.thumb ? <img src={st.thumb} alt="" /> : <div className="still-blank" />}
             {editing === st.id ? (
               <input className="still-name-input" autoFocus defaultValue={st.name} onClick={(e) => e.stopPropagation()}
@@ -227,10 +284,9 @@ function Gallery({ clip: c }: { clip: Clip }) {
   );
 }
 
-function LutList({ clip: c }: { clip: Clip }) {
+function LutList({ g, up }: { g: ColorGrade; up: UpGrade }) {
   const luts = useStore((s) => s.project.luts);
   const all: { id: string; name: string; path?: string }[] = [...builtinLuts, ...luts.filter((l) => !l.builtin)];
-  const up = (patch: Partial<ColorGrade>, live?: boolean) => useStore.getState().updateGrade(c.id, patch, live);
   const importLut = async () => {
     try {
       const files = await api.openLutDialog();
@@ -248,14 +304,14 @@ function LutList({ clip: c }: { clip: Clip }) {
     <div>
       <Section title="LUTs" right={<button className="small-btn" onClick={importLut}>Import .cube</button>}>
         <div className="lut-list">
-          <div className={`lut-item ${!c.color.lutId ? 'active' : ''}`} onClick={() => up({ lutId: null })}>None</div>
+          <div className={`lut-item ${!g.lutId ? 'active' : ''}`} onClick={() => up({ lutId: null })}>None</div>
           {all.map((l) => (
-            <div key={l.id} className={`lut-item ${c.color.lutId === l.id ? 'active' : ''}`} onClick={() => up({ lutId: l.id })} title={l.path || 'Built-in look'}>
+            <div key={l.id} className={`lut-item ${g.lutId === l.id ? 'active' : ''}`} onClick={() => up({ lutId: l.id })} title={l.path || 'Built-in look'}>
               {l.name}
             </div>
           ))}
         </div>
-        {c.color.lutId && <Slider label="LUT mix" value={c.color.lutMix} min={0} max={1} step={0.01} def={1} format={(v) => `${Math.round(v * 100)}%`} onChange={(v, l) => up({ lutMix: v }, l)} />}
+        {g.lutId && <Slider label="LUT mix" value={g.lutMix} min={0} max={1} step={0.01} def={1} format={(v) => `${Math.round(v * 100)}%`} onChange={(v, l) => up({ lutMix: v }, l)} />}
       </Section>
     </div>
   );
@@ -373,9 +429,9 @@ const Q_PRESETS: { name: string; q: Partial<typeof DEFAULT_Q> }[] = [
   { name: 'Reds', q: { hue: 0, hueWidth: 30, satMin: 0.3, lumMin: 0.05, lumMax: 0.95 } },
 ];
 
-function QualifierPanel({ clip: c }: { clip: Clip }) {
-  const q = { ...DEFAULT_Q, enabled: false, ...c.color.qualifier };
-  const set = (patch: Partial<typeof DEFAULT_Q>, live?: boolean) => useStore.getState().updateGrade(c.id, { qualifier: { ...q, ...patch } }, live);
+function QualifierPanel({ g, up }: { g: ColorGrade; up: UpGrade }) {
+  const q = { ...DEFAULT_Q, enabled: false, ...g.qualifier };
+  const set = (patch: Partial<typeof DEFAULT_Q>, live?: boolean) => up({ qualifier: { ...q, ...patch } }, live);
   return (
     <div className="qual">
       <div className="qual-top">
@@ -403,9 +459,9 @@ function QualifierPanel({ clip: c }: { clip: Clip }) {
 
 const DEFAULT_W = { enabled: true, shape: 'circle' as const, cx: 0.5, cy: 0.5, w: 0.6, h: 0.6, angle: 0, soft: 0.4, invert: false };
 
-function WindowPanel({ clip: c }: { clip: Clip }) {
-  const w = { ...DEFAULT_W, enabled: false, ...c.color.window };
-  const set = (patch: Partial<typeof w>, live?: boolean) => useStore.getState().updateGrade(c.id, { window: { ...w, ...patch } as any }, live);
+function WindowPanel({ g, up }: { g: ColorGrade; up: UpGrade }) {
+  const w = { ...DEFAULT_W, enabled: false, ...g.window };
+  const set = (patch: Partial<typeof w>, live?: boolean) => up({ window: { ...w, ...patch } as any }, live);
   return (
     <div className="qual">
       <div className="qual-top">
@@ -417,7 +473,7 @@ function WindowPanel({ clip: c }: { clip: Clip }) {
           ))}
         </div>
       </div>
-      <div className="dim small">The whole grade on this clip (wheels, primaries, curves, LUT…) only applies inside the window. Tip: grade a face brighter with a soft circle, or darken the sky with a gradient.</div>
+      <div className="dim small">This node's whole grade (wheels, primaries, curves, LUT…) only applies inside the window; other nodes are not limited by it. Tip: grade a face brighter with a soft circle, or darken the sky with a gradient.</div>
       <div className="prim-grid">
         <Slider label="Center X" value={w.cx} min={-0.5} max={1.5} step={0.005} def={0.5} onChange={(v, l) => set({ cx: v }, l)} />
         <Slider label="Center Y" value={w.cy} min={-0.5} max={1.5} step={0.005} def={0.5} onChange={(v, l) => set({ cy: v }, l)} />

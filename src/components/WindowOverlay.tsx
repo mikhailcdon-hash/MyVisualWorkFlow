@@ -1,17 +1,20 @@
 // On-viewer handles for the selected clip's power window (Color page):
 // drag the center to move, the side handles to resize, the knob to rotate.
+// Edits the window of the color node selected in the node strip.
 import React from 'react';
 import { useStore } from '../store';
-import { clipBox, clipEnd, resolveClip } from '../model';
+import { clipBox, clipEnd, nodeCount, nodeGrade, resolveClip } from '../model';
 import type { PowerWindow } from '../types';
 
 export default function WindowOverlay({ width }: { width: number; height: number }) {
   const p = useStore((s) => s.project);
   const sel = useStore((s) => s.selection);
   const t = useStore((s) => s.playhead);
+  const selNode = useStore((s) => s.colorNode);
   const vt = new Set(p.tracks.filter((x) => x.kind === 'video').map((x) => x.id));
   const raw = p.clips.find((c) => sel.includes(c.id) && vt.has(c.trackId) && c.kind !== 'title' && t >= c.start && t < clipEnd(c));
-  const w = raw?.color.window;
+  const ni = raw ? Math.min(selNode, nodeCount(raw) - 1) : 0;
+  const w = raw ? nodeGrade(raw, ni).window : undefined;
   if (!raw || !w?.enabled) return null;
   const c = resolveClip(raw, t);
   const media = c.mediaId ? p.media.find((m) => m.id === c.mediaId) : undefined;
@@ -25,7 +28,7 @@ export default function WindowOverlay({ width }: { width: number; height: number
   const wy = b.cy * k + lx * Math.sin(rad) + ly * Math.cos(rad);
   const rw = (w.w * bw) / 2, rh = (w.h * bh) / 2;
 
-  const set = (patch: Partial<PowerWindow>, live: boolean) => useStore.getState().updateGrade(raw.id, { window: { ...w, ...patch } }, live);
+  const set = (patch: Partial<PowerWindow>, live: boolean) => useStore.getState().updateNodeGrade(raw.id, ni, { window: { ...w, ...patch } }, live);
   const start = (e: React.PointerEvent, mode: 'move' | 'w' | 'h' | 'rot') => {
     e.stopPropagation();
     e.preventDefault();

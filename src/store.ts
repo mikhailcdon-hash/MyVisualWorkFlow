@@ -6,6 +6,7 @@ import {
   baseClip, clearRange, clipEnd, defaultGrade, defaultTitle, newProject, newTrack, projectDuration, rippleShift,
   snapFrame, splitClip, uid, gapAt, trackClips,
 } from './model';
+import { patchNodeGrade } from './model';
 import { api } from './api';
 
 export interface Toast { id: string; text: string; kind: 'info' | 'error' | 'success' }
@@ -24,6 +25,7 @@ interface State {
   rippleDelete: boolean;
   trackSize: 0 | 1 | 2; // timeline track height: small / medium / large
   compareSplit: number | null; // Color page before/after wipe position (0..1), null = off
+  colorNode: number; // Color page: index of the node being edited (0 = node 1 = clip.color)
   playhead: number;
   playing: boolean;
   shuttle: number; // J/K/L playback rate
@@ -80,6 +82,8 @@ interface State {
   updateClip: (id: string, patch: Partial<Clip>, live?: boolean) => void;
   updateClips: (ids: string[], fn: (c: Clip) => Partial<Clip>) => void;
   updateGrade: (id: string, patch: Partial<ColorGrade>, live?: boolean) => void;
+  /** Like updateGrade, for color node `node` (0 = node 1 = clip.color). */
+  updateNodeGrade: (id: string, node: number, patch: Partial<ColorGrade>, live?: boolean) => void;
   deleteClips: (ids: string[], ripple?: boolean) => void;
   splitAt: (t: number, ids?: string[]) => void;
   setTransition: (clipId: string, tr: Transition | undefined) => void;
@@ -129,6 +133,7 @@ export const useStore = create<State>((set, get) => ({
   rippleDelete: false,
   trackSize: 1,
   compareSplit: null,
+  colorNode: 0,
   playhead: 0,
   playing: false,
   shuttle: 1,
@@ -352,6 +357,9 @@ export const useStore = create<State>((set, get) => ({
   },
   updateGrade: (id, patch, live) => {
     get().liveCommit((p: Project) => ({ ...p, clips: p.clips.map((c) => (c.id === id ? { ...c, color: { ...c.color, ...patch } } : c)) }), live);
+  },
+  updateNodeGrade: (id, node, patch, live) => {
+    get().liveCommit((p: Project) => ({ ...p, clips: p.clips.map((c) => (c.id === id ? { ...c, ...patchNodeGrade(c, node, patch) } : c)) }), live);
   },
   deleteClips: (ids, ripple) => {
     const p = get().project;
