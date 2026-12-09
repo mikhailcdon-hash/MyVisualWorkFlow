@@ -339,5 +339,25 @@ await page.keyboard.press(']');
 const k2 = await getC();
 console.log('m22', k0, '| nudge', k1, '| trim end', k2, '| match frame', JSON.stringify(mf));
 await page.evaluate(() => { const s = window.__myvideo.useStore.getState(); s.undo(); s.undo(); window.__myvideo.useStore.setState({ viewerMode: 'timeline' }); });
+// M23: speed ramp via the Inspector (real select), then export the ramped clip
+await page.evaluate(() => { const s = window.__myvideo.useStore.getState(); const p = s.project; const v1 = p.tracks.find((t) => t.name === 'V1').id; const c = p.clips.filter((x) => x.trackId === v1 && x.name.startsWith('clipA')).sort((a, b) => b.duration - a.duration)[0]; s.set({ page: 'edit', viewerMode: 'timeline', selection: [c.id], playhead: c.start + 0.2 }); window.__m23 = c.id; });
+await sleep(500);
+const before23 = await page.evaluate(() => { const c = window.__myvideo.useStore.getState().project.clips.find((x) => x.id === window.__m23); return c.duration; });
+const rampSel = page.locator('.select-row').filter({ hasText: 'Speed ramp' }).locator('select').first();
+await rampSel.selectOption({ label: 'Slow-mo in the middle (100→25→100%)' });
+await sleep(500);
+await shot('19-speed-ramp');
+const m23 = await Promise.race([page.evaluate(async (o) => {
+  const M = window.__myvideo;
+  const c = M.useStore.getState().project.clips.find((x) => x.id === window.__m23);
+  const p = M.useStore.getState().project;
+  const inRange = p.clips.filter((x) => x.start < c.start + c.duration && x.start + x.duration > c.start).map((x) => ({ n: x.name, k: x.kind, s: x.start, d: x.duration, in: x.in, sp: x.speed, keys: x.speedKeys, tr: x.transition, kf: Object.keys(x.keyframes || {}) }));
+  window.__m23prog = null; window.__m23info = inRange;
+  const sig = { cancelled: false }; window.__m23sig = sig;
+  try { await M.exportProject(p, { outPath: o, height: 360, codec: 'h264', quality: 'low', rangeStart: c.start, rangeEnd: c.start + c.duration }, (pr) => { window.__m23prog = pr; }, sig); } catch (e) { return { err: e.message }; }
+  return { keys: (c.speedKeys || []).length, dur: c.duration };
+}, path.join(outDir, 'ramp.mp4')), sleep(90000).then(() => null)]);
+if (!m23) { console.log('m23 TIMEOUT', JSON.stringify(await page.evaluate(() => ({ prog: window.__m23prog, info: window.__m23info })))); await page.evaluate(() => { window.__m23sig.cancelled = true; }); }
+console.log('m23 ramp before', before23, 'after', JSON.stringify(m23));
 console.log('console errors:', errors.length ? errors.slice(0, 10).join('\n') : 'none');
 await app.close();

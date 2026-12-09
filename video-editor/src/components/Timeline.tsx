@@ -5,7 +5,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore, withLinked } from '../store';
 import type { Clip, MediaItem, Project, Track } from '../types';
-import { clearRange, clipEnd, defaultGrade, relinkedId, keyframeTimes, shiftKeyframes, formatTC, projectDuration, snapFrame, snapTime, maxSourceDuration, offsetGainDb, propAt, rollEdit, rollPairs, setKeyframe, slideEdit, toDb, VOL_MAX_DB, VOL_MIN_DB } from '../model';
+import { applySpeedRamp, clearRange, clipEnd, defaultGrade, hasSpeedRamp, headShift, relinkedId, keyframeTimes, formatTC, sourceTime, srcDurationOf, timeForSrcOffset, projectDuration, snapFrame, snapTime, maxSourceDuration, offsetGainDb, propAt, rollEdit, rollPairs, setKeyframe, slideEdit, toDb, VOL_MAX_DB, VOL_MIN_DB } from '../model';
 import type { RollPair } from '../model';
 import { mediaUrl } from '../api';
 import { Icon, IconButton, TextField } from './ui';
@@ -238,7 +238,7 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
       let d = -((e.clientX - drag.startX) / zoom) * c.speed;
       const group = base.clips.filter((x) => ids.has(x.id));
       const minD = Math.max(...group.map((x) => -x.in));
-      const maxD = Math.min(...group.map((x) => srcLen - x.duration * x.speed - x.in));
+      const maxD = Math.min(...group.map((x) => srcLen - srcDurationOf(x) - x.in));
       d = Math.max(minD, Math.min(maxD, Math.round(d * fps) / fps));
       s.previewEdit((b) => ({ ...b, clips: b.clips.map((x) => (ids.has(x.id) ? { ...x, in: Math.max(0, x.in + d) } : x)) }));
       setHint({ x: e.clientX, y: e.clientY, text: `Slip ${d >= 0 ? '+' : '−'}${formatTC(Math.abs(d), fps)}  ·  in ${formatTC(c.in + d, fps)}` });
@@ -374,14 +374,14 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
       if (snapAt == null) nt = snapFrame(nt, fps);
       // limits from source media and neighbours
       if (drag.edge === 'l') {
-        let lo = c.start - c.in / c.speed;
+        let lo = c.start + timeForSrcOffset(c, -c.in);
         if (!drag.ripple) for (const pc of partners) {
           const prev = base.clips.filter((x) => x.trackId === pc.trackId && !partnerIds.has(x.id) && clipEnd(x) <= pc.start + 1e-6);
           for (const x of prev) lo = Math.max(lo, clipEnd(x));
         }
         nt = Math.max(lo, Math.min(clipEnd(c) - minDur, nt));
       } else {
-        let hi = c.start + (srcLimit - c.in) / c.speed;
+        let hi = c.start + timeForSrcOffset(c, srcLimit - c.in);
         if (!drag.ripple) for (const pc of partners) {
           const next = base.clips.filter((x) => x.trackId === pc.trackId && !partnerIds.has(x.id) && x.start >= clipEnd(pc) - 1e-6);
           for (const x of next) hi = Math.min(hi, x.start);
@@ -395,9 +395,9 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
           if (!partnerIds.has(x.id)) return x;
           if (drag.edge === 'l') {
             if (Math.abs(x.start - c.start) > 1e-3) return x;
-            const keyframes = shiftKeyframes(x, delta);
-            if (drag.ripple) return { ...x, in: Math.max(0, x.in + delta * x.speed), duration: x.duration - delta, keyframes };
-            return { ...x, start: x.start + delta, in: Math.max(0, x.in + delta * x.speed), duration: x.duration - delta, keyframes };
+            const h = headShift(x, delta); // in point, keyframes and speed ramp follow the head
+            if (drag.ripple) return { ...x, ...h, in: Math.max(0, h.in), duration: x.duration - delta };
+            return { ...x, ...h, start: x.start + delta, in: Math.max(0, h.in), duration: x.duration - delta };
           }
           if (Math.abs(clipEnd(x) - clipEnd(c)) > 1e-3) return x;
           return { ...x, duration: x.duration + delta };
@@ -581,7 +581,7 @@ function ClipView({ clip: c, row, zoom, scrollX, viewW, selected, media, wave }:
       {kind === 'solid' && <div className="clip-solid" style={{ background: c.solidColor }} />}
       <div className="clip-name">
         {c.linkId && <span className="clip-link">⛓</span>}
-        {c.speed !== 1 && <span className="clip-speed">{Math.round(c.speed * 100)}%</span>}
+        {hasSpeedRamp(c) ? <span className="clip-speed" title="Speed ramp">ramp</span> : c.speed !== 1 && <span className="clip-speed">{Math.round(c.speed * 100)}%</span>}
         {kind === 'title' && 'T  '}
         {c.name}
         {missing && ' (media offline)'}
@@ -669,7 +669,7 @@ function Thumbs({ clip: c, media, w, h, x, viewW }: { clip: Clip; media?: MediaI
   const last = Math.min(Math.ceil(w / tw), Math.ceil((viewW - x) / tw) + 1, first + 80);
   for (let i = first; i < last; i++) {
     const tl = (i * tw) / (w || 1);
-    const src = c.in + tl * c.duration * c.speed;
+    const src = sourceTime(c, c.start + tl * c.duration);
     const idx = media.kind === 'image' ? 0 : Math.min(count - 1, Math.max(0, Math.floor((src / Math.max(0.01, media.duration)) * count)));
     tiles.push(
       <div key={i} className="thumb" style={{ left: i * tw, width: tw, height: h, backgroundImage: `url("${mediaUrl(media.thumbs)}")`, backgroundSize: `${count * tw}px ${h}px`, backgroundPosition: `${-idx * tw}px 0` }} />,
@@ -697,14 +697,14 @@ function Waveform({ clip: c, wave, w, h, x, viewW }: { clip: Clip; wave: number[
     const g = Math.min(4, c.volume);
     for (let px = 0; px < cw; px++) {
       const tl = (visL + px) / pxPerSec;
-      const s0 = c.in + tl * c.speed;
-      const s1 = c.in + (tl + 1 / pxPerSec) * c.speed;
+      const s0 = sourceTime(c, c.start + tl);
+      const s1 = sourceTime(c, c.start + tl + 1 / pxPerSec);
       let m = 0;
       for (let i = Math.floor(s0 * 100); i <= Math.ceil(s1 * 100) && i < wave.length; i++) if (i >= 0 && wave[i] > m) m = wave[i];
       const a = Math.min(1, m * g) * mid;
       ctx.fillRect(px, mid - a, 1, a * 2 || 0.5);
     }
-  }, [wave, cw, h, visL, w, c.in, c.speed, c.duration, c.volume]);
+  }, [wave, cw, h, visL, w, c.in, c.start, c.speed, c.speedKeys, c.duration, c.volume]);
   if (visR <= visL) return null;
   return <canvas ref={ref} className="waveform" style={{ left: visL, width: cw, height: h }} />;
 }
@@ -928,10 +928,23 @@ export function changeSpeed(ids: string[], speed: number) {
   s.commit((p) => {
     let clips = p.clips.map((c) => {
       if (!all.has(c.id)) return c;
-      const srcDur = c.duration * c.speed;
-      return { ...c, speed, duration: snapFrame(srcDur / speed, p.fps) };
+      const srcDur = srcDurationOf(c);
+      const { speedKeys: _ramp, ...rest } = c; // a constant speed turns a ramp off
+      return { ...rest, speed, duration: snapFrame(srcDur / speed, p.fps) };
     });
     // overwrite anything the longer clips now cover
+    const relink = new Map<string, string>();
+    for (const c of clips.filter((q) => all.has(q.id))) clips = clearRange(clips, c.trackId, c.start, clipEnd(c), all, relink);
+    return { ...p, clips };
+  });
+}
+
+/** Apply a speed-ramp shape (points at fractions of the clip; [] = off) to clips and their linked partners, keeping each clip's source range. */
+export function changeSpeedRamp(ids: string[], points: [number, number][]) {
+  const s = useStore.getState();
+  const all = new Set(withLinked(s.project, ids));
+  s.commit((p) => {
+    let clips = p.clips.map((c) => (all.has(c.id) && c.kind === 'media' ? applySpeedRamp(c, points, p.fps) : c));
     const relink = new Map<string, string>();
     for (const c of clips.filter((q) => all.has(q.id))) clips = clearRange(clips, c.trackId, c.start, clipEnd(c), all, relink);
     return { ...p, clips };

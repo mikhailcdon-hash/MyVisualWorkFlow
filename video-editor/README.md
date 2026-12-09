@@ -158,6 +158,8 @@ scripts/e2e.mjs  automated end-to-end test that drives the real app
 - [x] Track-level audio effects on the mixer: 3-band EQ, compressor, high-pass filter (preview and export)
 - [x] Generate optimized media on demand (right-click in the Media Pool) and a Proxy on/off switch in the viewer
 - [x] Keyboard power tools: nudge (, .), trim start/end to playhead ([ ], Alt = ripple), match frame (F), replace edit (F11), fit to fill (Shift+F11)
+- [x] Speed ramps: smooth slow-mo / speed-up presets per clip (Inspector → Speed ramp), with a speed graph, "ramp" badge, matching preview playback and pitch-kept audio on export
+- [x] Fixed a rare export freeze at the very end (the final audio pad now has a fixed length)
 - [x] Reliability pass: export can't hang if FFmpeg fails, cancel always works, atomic project saves, safer undo with media, linked clips stay correctly paired after overwrite/insert, ripple keeps audio in sync, locked tracks are respected
 
 **Next**

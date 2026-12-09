@@ -169,6 +169,9 @@ export type ClipKind = 'media' | 'title' | 'solid' | 'adjustment';
 
 export type BlendMode = 'normal' | 'add' | 'screen' | 'multiply';
 
+/** One point of a speed ramp (see Clip.speedKeys). */
+export interface SpeedKey { t: number; v: number }
+
 export interface Clip {
   id: string;
   trackId: string;
@@ -179,6 +182,9 @@ export interface Clip {
   in: number; // source in point (seconds)
   duration: number; // length on timeline (seconds)
   speed: number; // 1 = normal; source advances by speed per timeline second
+  /** Speed ramp: speed over time (t = clip-local timeline seconds, v = multiplier),
+   *  linear between keys, held before the first / after the last. Overrides `speed`. */
+  speedKeys?: SpeedKey[];
   enabled: boolean;
   linkId?: string; // clips sharing a linkId move together (video + its audio)
   transform: Transform;

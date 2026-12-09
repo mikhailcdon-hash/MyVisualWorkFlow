@@ -21,6 +21,32 @@ function atempoChain(speed) {
   return parts;
 }
 
+// Speed ramps: source seconds advanced after `lt` timeline seconds of a clip whose
+// speed is piecewise linear through keys [{t, v}] (held outside them). Same math
+// as srcOffsetAt in src/model.ts (exact trapezoids).
+const RAMP_SEG = 0.1; // seconds of timeline per constant-tempo audio segment
+const RAMP_MAX_SEGS = 600;
+function rampSpeedAt(keys, t) {
+  if (t <= keys[0].t) return keys[0].v;
+  const last = keys[keys.length - 1];
+  if (t >= last.t) return last.v;
+  for (let i = 0; i < keys.length - 1; i++) {
+    const a = keys[i], b = keys[i + 1];
+    if (t <= b.t) return a.v + (b.v - a.v) * ((t - a.t) / Math.max(1e-9, b.t - a.t));
+  }
+  return last.v;
+}
+function rampOffset(keys, lt) {
+  let sum = 0, x0 = 0, s0 = rampSpeedAt(keys, 0);
+  for (const k of keys) {
+    if (k.t <= 0) continue;
+    if (k.t >= lt) break;
+    sum += (k.t - x0) * (s0 + k.v) / 2;
+    x0 = k.t; s0 = k.v;
+  }
+  return sum + (lt - x0) * (s0 + rampSpeedAt(keys, lt)) / 2;
+}
+
 // Piecewise-linear expression for ffmpeg's volume filter from keyframes [{t, v}]
 function keyExpr(keys) {
   const k = [...keys].sort((a, b) => a.t - b.t);
@@ -92,12 +118,38 @@ function buildArgs(s) {
   clips.forEach((c, i) => {
     const idx = files.indexOf(c.file) + (audioOnly ? 0 : 1);
     const speed = c.speed || 1;
-    const srcEnd = c.in + c.duration * speed;
-    const chain = [
+    const ramp = c.speedKeys && c.speedKeys.length ? c.speedKeys : null;
+    const srcEnd = c.in + (ramp ? rampOffset(ramp, c.duration) : c.duration * speed);
+    const head = [
       `atrim=start=${c.in.toFixed(4)}:end=${srcEnd.toFixed(4)}`,
       'asetpts=PTS-STARTPTS',
       'aformat=sample_rates=48000:channel_layouts=stereo',
-      ...atempoChain(speed),
+    ];
+    let input = `[${idx}:a]`;
+    if (ramp) {
+      // variable speed: cut the clip into short timeline segments, each played at its
+      // average tempo (pitch kept by atempo) and padded/trimmed to its exact length
+      const n = Math.max(1, Math.ceil(c.duration / Math.max(RAMP_SEG, c.duration / RAMP_MAX_SEGS) - 1e-9));
+      const tl = Array.from({ length: n + 1 }, (_, j) => (c.duration * j) / n);
+      const src = tl.map((t) => rampOffset(ramp, t));
+      const samples = tl.map((t) => Math.round(t * 48000));
+      const segs = [];
+      // pad the source (silence) to its full span so a source shorter than expected can't starve later segments
+      head.push(`apad=whole_len=${Math.ceil(src[n] * 48000)}`);
+      if (n > 1) head.push(`asegment=timestamps=${src.slice(1, n).map((x) => x.toFixed(6)).join('|')}`);
+      filters.push(`${input}${head.join(',')}${tl.slice(0, n).map((_, j) => `[r${i}s${j}]`).join('')}`);
+      for (let j = 0; j < n; j++) {
+        const len = samples[j + 1] - samples[j];
+        const tempo = (src[j + 1] - src[j]) / Math.max(1e-9, tl[j + 1] - tl[j]);
+        filters.push(`[r${i}s${j}]${['asetpts=PTS-STARTPTS', ...atempoChain(tempo), `apad=whole_len=${len}`, `atrim=end_sample=${len}`].join(',')}[r${i}t${j}]`);
+        segs.push(`[r${i}t${j}]`);
+      }
+      input = `${segs.join('')}concat=n=${n}:v=0:a=1,`;
+      head.length = 0;
+    }
+    const chain = [
+      ...head,
+      ...(ramp ? [] : atempoChain(speed)),
       `volume=${(c.volume ?? 1).toFixed(4)}`,
     ];
     const fx = c.fx;
@@ -118,7 +170,7 @@ function buildArgs(s) {
     if (c.fadeOut > 0) chain.push(`afade=t=out:st=${Math.max(0, c.duration - c.fadeOut).toFixed(4)}:d=${c.fadeOut.toFixed(4)}`);
     const delay = Math.max(0, Math.round(c.start * 1000));
     chain.push(`adelay=${delay}:all=1`);
-    filters.push(`[${idx}:a]${chain.join(',')}[a${i}]`);
+    filters.push(`${input}${chain.join(',')}[a${i}]`);
     clipLabels.push(`[a${i}]`);
   });
   // Clips on a track with channel-strip effects are summed per track first,
@@ -142,7 +194,8 @@ function buildArgs(s) {
   }
   const total = s.duration.toFixed(4);
   if (labels.length) {
-    filters.push(`${labels.join('')}amix=inputs=${labels.length}:normalize=0:dropout_transition=0,volume=${(s.masterVolume ?? 1).toFixed(4)},${s.loudness ? `loudnorm=I=${Number(s.loudness)}:TP=-1.5:LRA=11,aresample=48000` : 'alimiter=limit=0.98'},apad,atrim=0:${total}[aout]`);
+    // apad must be finite: an endless apad plus a slowly fed video pipe can make ffmpeg 7 spin forever at the end
+    filters.push(`${labels.join('')}amix=inputs=${labels.length}:normalize=0:dropout_transition=0,volume=${(s.masterVolume ?? 1).toFixed(4)},${s.loudness ? `loudnorm=I=${Number(s.loudness)}:TP=-1.5:LRA=11,aresample=48000` : 'alimiter=limit=0.98'},apad=whole_len=${Math.ceil(Number(total) * 48000)},atrim=0:${total}[aout]`);
   } else {
     filters.push(`anullsrc=r=48000:cl=stereo,atrim=0:${total}[aout]`);
   }
@@ -219,4 +272,4 @@ function cancel() {
   try { j.proc.kill('SIGKILL'); } catch (_) {}
 }
 
-module.exports = { start, frame, finish, cancel, buildArgs, isAudioOnly, trackFxChain };
+module.exports = { start, frame, finish, cancel, buildArgs, isAudioOnly, trackFxChain, rampOffset };

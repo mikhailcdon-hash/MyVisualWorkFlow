@@ -1,7 +1,7 @@
 // Factories and pure helpers for the project model. No React, no DOM, so these
 // are easy to unit test.
 import { nanoid } from 'nanoid';
-import type { Clip, ColorGrade, GradeKeyProp, Keyframe, KeyProp, MediaItem, MediaKind, Project, TitleData, Track, TrackKind, Transform } from './types';
+import type { Clip, ColorGrade, GradeKeyProp, Keyframe, KeyProp, MediaItem, MediaKind, Project, SpeedKey, TitleData, Track, TrackKind, Transform } from './types';
 
 export const uid = () => nanoid(10);
 
@@ -112,7 +112,118 @@ export function formatTC(t: number, fps: number) {
 
 /** Source time (seconds into the media file) shown by `c` at timeline time `t`. */
 export function sourceTime(c: Clip, t: number) {
-  return c.in + (t - c.start) * c.speed;
+  if (!hasSpeedRamp(c)) return c.in + (t - c.start) * c.speed;
+  return c.in + srcOffsetAt(c, t - c.start);
+}
+
+// ---------- speed ramps ----------
+// A ramp is a piecewise-linear speed curve over clip-local timeline time. The
+// source position is the integral of speed, which is exact with trapezoids
+// because speed is linear between keys (and constant outside them).
+
+export const SPEED_MIN = 0.1;
+export const SPEED_MAX = 8;
+
+export const hasSpeedRamp = (c: Pick<Clip, 'speedKeys'>) => !!c.speedKeys && c.speedKeys.length > 0;
+
+/** Speed of a ramp at local time lt (held before the first / after the last key). */
+export function speedKeyAt(keys: SpeedKey[], lt: number): number {
+  if (lt <= keys[0].t) return keys[0].v;
+  const last = keys[keys.length - 1];
+  if (lt >= last.t) return last.v;
+  for (let i = 0; i < keys.length - 1; i++) {
+    const a = keys[i], b = keys[i + 1];
+    if (lt <= b.t) return a.v + (b.v - a.v) * ((lt - a.t) / Math.max(1e-9, b.t - a.t));
+  }
+  return last.v;
+}
+
+/** Playback speed of a clip at clip-local timeline time lt. */
+export function speedAt(c: Pick<Clip, 'speed' | 'speedKeys'>, lt: number): number {
+  return hasSpeedRamp(c) ? speedKeyAt(c.speedKeys!, lt) : c.speed;
+}
+
+/** ∫ speed dt from a to b (a <= b) over a ramp. */
+function rampIntegral(keys: SpeedKey[], a: number, b: number): number {
+  let sum = 0, x0 = a, s0 = speedKeyAt(keys, a);
+  for (const k of keys) {
+    if (k.t <= a) continue;
+    if (k.t >= b) break;
+    sum += (k.t - x0) * (s0 + k.v) / 2;
+    x0 = k.t; s0 = k.v;
+  }
+  return sum + (b - x0) * (s0 + speedKeyAt(keys, b)) / 2;
+}
+
+/** Source seconds advanced between the clip's start and clip-local time lt (negative before the start). */
+export function srcOffsetAt(c: Pick<Clip, 'speed' | 'speedKeys'>, lt: number): number {
+  if (!hasSpeedRamp(c)) return lt * c.speed;
+  const keys = c.speedKeys!;
+  return lt >= 0 ? rampIntegral(keys, 0, lt) : -rampIntegral(keys, lt, 0);
+}
+
+/** Source seconds a clip uses (its whole timeline duration). */
+export function srcDurationOf(c: Pick<Clip, 'speed' | 'speedKeys' | 'duration'>): number {
+  return srcOffsetAt(c, c.duration);
+}
+
+/** Inverse of srcOffsetAt: the clip-local time at which `s` source seconds have been consumed (±Infinity passes through). */
+export function timeForSrcOffset(c: Pick<Clip, 'speed' | 'speedKeys'>, s: number): number {
+  if (!hasSpeedRamp(c)) return s / c.speed;
+  if (!Number.isFinite(s)) return s;
+  if (s === 0) return 0;
+  // srcOffsetAt is strictly increasing (speed > 0): bracket, then bisect
+  let lo = 0, hi = s > 0 ? 1 : -1;
+  while (s > 0 ? srcOffsetAt(c, hi) < s : srcOffsetAt(c, hi) > s) { lo = hi; hi *= 2; if (Math.abs(hi) > 1e7) return hi; }
+  for (let i = 0; i < 80; i++) {
+    const mid = (lo + hi) / 2;
+    if ((srcOffsetAt(c, mid) < s) === (s > 0)) lo = mid; else hi = mid;
+  }
+  return (lo + hi) / 2;
+}
+
+/** A ramp re-based after the clip's start moved by `dt` timeline seconds (speed kept continuous at the new start). */
+export function shiftSpeedKeys(c: Pick<Clip, 'speed' | 'speedKeys'>, dt: number): SpeedKey[] | undefined {
+  if (!hasSpeedRamp(c)) return c.speedKeys;
+  const keys = c.speedKeys!;
+  const moved = keys.map((k) => ({ t: k.t - dt, v: k.v })).filter((k) => k.t > 1e-4);
+  return [{ t: 0, v: speedKeyAt(keys, dt) }, ...moved];
+}
+
+/** Patch for a clip whose head moved by `dt` timeline seconds: new in-point and re-based ramp/keyframes (start/duration are up to the caller). */
+export function headShift(c: Clip, dt: number): Pick<Clip, 'in' | 'keyframes' | 'speedKeys'> {
+  const p: Pick<Clip, 'in' | 'keyframes' | 'speedKeys'> = { in: c.in + srcOffsetAt(c, dt), keyframes: shiftKeyframes(c, dt) };
+  if (c.speedKeys) p.speedKeys = shiftSpeedKeys(c, dt);
+  return p;
+}
+
+/** Ramp presets (speed multipliers at fractions of the clip). */
+export type SpeedRampPreset = 'off' | 'slowmo-middle' | 'speed-up' | 'slow-down' | 'ramp-to-50';
+export const SPEED_RAMP_PRESETS: { id: SpeedRampPreset; label: string; points: [number, number][] }[] = [
+  { id: 'off', label: 'Off', points: [] },
+  { id: 'slowmo-middle', label: 'Slow-mo in the middle (100→25→100%)', points: [[0, 1], [0.3, 1], [0.45, 0.25], [0.55, 0.25], [0.7, 1], [1, 1]] },
+  { id: 'speed-up', label: 'Speed up (100→300%)', points: [[0, 1], [1, 3]] },
+  { id: 'slow-down', label: 'Slow down (300→100%)', points: [[0, 3], [1, 1]] },
+  { id: 'ramp-to-50', label: 'Ramp to 50%', points: [[0, 1], [0.5, 0.5], [1, 0.5]] },
+];
+
+/**
+ * Apply a ramp shape (points at fractions of the clip length) keeping the clip's
+ * current source range: solves the new duration D so that ∫0..D speed = the
+ * source span used now. An empty shape turns the ramp off (constant speed, the
+ * duration is recomputed from `speed` the same way).
+ */
+export function applySpeedRamp(c: Clip, points: [number, number][], fps: number): Clip {
+  const span = srcDurationOf(c);
+  if (!points.length) {
+    const { speedKeys: _drop, ...rest } = c;
+    return { ...rest, duration: Math.max(1 / fps, snapFrame(span / c.speed, fps)) };
+  }
+  const shape = (D: number): SpeedKey[] => points.map(([f, v]) => ({ t: f * D, v: Math.max(SPEED_MIN, Math.min(SPEED_MAX, v)) }));
+  // srcOffset(D) with the shape scaled to D is D * (mean of the shape), so D = span / mean
+  const mean = srcOffsetAt({ speed: 1, speedKeys: shape(1) }, 1);
+  const D = Math.max(1 / fps, snapFrame(span / mean, fps));
+  return { ...c, duration: D, speedKeys: shape(D) };
 }
 
 export function maxSourceDuration(c: Clip, media?: MediaItem) {
@@ -153,13 +264,13 @@ export function clearRange(clips: Clip[], trackId: string, start: number, end: n
     if (cs < start && ce > end) {
       // split around the range
       const left = { ...c, duration: start - cs };
-      const right = { ...c, id: uid(), start: end, in: c.in + (end - cs) * c.speed, duration: ce - end, transitionIn: undefined, keyframes: shiftKeyframes(c, end - cs), linkId: relinkedId(c.linkId, relink) };
+      const right = { ...c, id: uid(), start: end, ...headShift(c, end - cs), duration: ce - end, transitionIn: undefined, linkId: relinkedId(c.linkId, relink) };
       out.push(left, right);
       continue;
     }
     if (cs < start) { out.push({ ...c, duration: start - cs }); continue; }
     // starts inside the range, ends after
-    out.push({ ...c, start: end, in: c.in + (end - cs) * c.speed, duration: ce - end, transitionIn: undefined, keyframes: shiftKeyframes(c, end - cs) });
+    out.push({ ...c, start: end, ...headShift(c, end - cs), duration: ce - end, transitionIn: undefined });
   }
   return out;
 }
@@ -169,7 +280,7 @@ export function splitClip(c: Clip, t: number): [Clip, Clip] | null {
   if (t <= c.start + 1e-4 || t >= clipEnd(c) - 1e-4) return null;
   const leftDur = t - c.start;
   const left: Clip = { ...c, duration: leftDur, fadeOut: 0 };
-  const right: Clip = { ...c, id: uid(), start: t, in: c.in + leftDur * c.speed, duration: c.duration - leftDur, fadeIn: 0, transitionIn: undefined, keyframes: shiftKeyframes(c, leftDur) };
+  const right: Clip = { ...c, id: uid(), start: t, ...headShift(c, leftDur), duration: c.duration - leftDur, fadeIn: 0, transitionIn: undefined };
   return [left, right];
 }
 
@@ -371,6 +482,7 @@ export function describeChange(a: Project, b: Project): string {
     const what =
       JSON.stringify(x.color) !== JSON.stringify(y.color) ? 'Grade' :
       x.start !== y.start || x.trackId !== y.trackId ? 'Move' :
+      JSON.stringify(x.speedKeys) !== JSON.stringify(y.speedKeys) ? 'Speed ramp' :
       x.duration !== y.duration || x.in !== y.in ? (x.duration === y.duration ? 'Slip' : 'Trim') :
       x.speed !== y.speed ? 'Speed' :
       JSON.stringify(x.transitionIn) !== JSON.stringify(y.transitionIn) ? 'Transition' :
@@ -442,21 +554,23 @@ export function rollLimits(left: Clip, right: Clip, fps: number, srcLimit: SrcLi
   const minDur = 1 / fps;
   const cut = right.start;
   // a head can only be extended back to source 0, unless the source is unlimited (stills, titles, solids)
-  const headRoom = srcLimit(right) === Infinity ? Infinity : right.in / right.speed;
+  // (timeForSrcOffset is exact for ramps too: before a ramp's first key its speed is held)
+  const headRoom = srcLimit(right) === Infinity ? Infinity : -timeForSrcOffset(right, -right.in);
   const lo = Math.max(left.start + minDur, right.start - headRoom) - cut;
-  const hi = Math.min(left.start + (srcLimit(left) - left.in) / left.speed, clipEnd(right) - minDur) - cut;
+  const hi = Math.min(left.start + timeForSrcOffset(left, srcLimit(left) - left.in), clipEnd(right) - minDur) - cut;
   return { lo: Math.min(0, lo), hi: Math.max(0, hi) };
 }
 
 /** Move the head of a clip by `d` timeline seconds (start, in point and keyframes follow; the tail stays). */
 function moveHead(c: Clip, d: number): Clip {
   const duration = c.duration - d;
+  const h = headShift(c, d);
   return {
     ...c,
     start: c.start + d,
-    in: Math.max(0, c.in + d * c.speed),
+    ...h,
+    in: Math.max(0, h.in),
     duration,
-    keyframes: shiftKeyframes(c, d),
     fadeIn: Math.min(c.fadeIn, duration),
     transitionIn: c.transitionIn ? { ...c.transitionIn, duration: Math.min(c.transitionIn.duration, duration) } : c.transitionIn,
   };
@@ -507,7 +621,7 @@ export function slideEdit(clips: Clip[], ids: string[], delta: number, fps: numb
     if (prev) {
       prevs.add(prev.id);
       lo = Math.max(lo, -(prev.duration - minDur));
-      hi = Math.min(hi, (srcLimit(prev) - prev.in) / prev.speed - prev.duration);
+      hi = Math.min(hi, timeForSrcOffset(prev, srcLimit(prev) - prev.in) - prev.duration);
     } else {
       const gapStart = Math.max(0, ...others.filter((x) => clipEnd(x) <= c.start + EDIT_EPS).map(clipEnd));
       lo = Math.max(lo, gapStart - c.start);
@@ -515,7 +629,7 @@ export function slideEdit(clips: Clip[], ids: string[], delta: number, fps: numb
     if (next) {
       nexts.add(next.id);
       hi = Math.min(hi, next.duration - minDur);
-      if (srcLimit(next) !== Infinity) lo = Math.max(lo, -next.in / next.speed);
+      if (srcLimit(next) !== Infinity) lo = Math.max(lo, timeForSrcOffset(next, -next.in));
     } else {
       const gapEnd = Math.min(Infinity, ...others.filter((x) => x.start >= clipEnd(c) - EDIT_EPS).map((x) => x.start));
       hi = Math.min(hi, gapEnd - clipEnd(c));
@@ -993,7 +1107,7 @@ export function matchFrameClip(tracks: Track[], clips: Clip[], selection: string
 
 /** The source frame shown by `c` at timeline time `t`, and the source range the clip uses (for match frame). */
 export function matchFrameRange(c: Clip, t: number, mediaDuration = Infinity): { time: number; in: number; out: number } {
-  const out = Math.min(mediaDuration, c.in + c.duration * c.speed);
+  const out = Math.min(mediaDuration, c.in + srcDurationOf(c));
   return { time: Math.max(c.in, Math.min(out, sourceTime(c, t))), in: c.in, out };
 }
 
@@ -1027,7 +1141,7 @@ export function replaceEdit(tracks: Track[], clips: Clip[], targetId: string, sr
     return Math.max(0, inP);
   };
   const swap = (c: Clip, linkId: string | undefined): Clip => ({
-    ...c, kind: 'media', mediaId: src.id, name: src.name, in: inFor(c), speed: 1, title: undefined, solidColor: undefined, linkId,
+    ...c, kind: 'media', mediaId: src.id, name: src.name, in: inFor(c), speed: 1, speedKeys: undefined, title: undefined, solidColor: undefined, linkId,
   });
   const partners = target.linkId ? clips.filter((c) => c.id !== target.id && c.linkId === target.linkId && kindOf.get(c.trackId) === 'audio') : [];
   const withAudio = visual && src.hasAudio;

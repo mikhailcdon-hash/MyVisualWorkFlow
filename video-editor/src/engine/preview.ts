@@ -12,7 +12,7 @@ import { mediaUrl } from '../api';
 import { GLRenderer, type Layer } from './gl';
 import { clipsNear, evaluateAudio, evaluateVisual } from './evaluate';
 import { baseLayer, playablePath, staticLayer } from './sources';
-import { projectDuration } from '../model';
+import { projectDuration, speedAt } from '../model';
 
 // Track bus: fader gain -> channel-strip fx (80 Hz high-pass, 3-band EQ, compressor) -> pan -> meter/master
 interface TrackBus { gain: GainNode; pan: StereoPannerNode; analyser: AnalyserNode; hpf: BiquadFilterNode; low: BiquadFilterNode; mid: BiquadFilterNode; high: BiquadFilterNode; comp: DynamicsCompressorNode }
@@ -254,7 +254,7 @@ export class PreviewEngine {
         if (!m || m.status === 'missing' || m.status === 'error' || m.status === 'loading' || (m.needsProxy && !m.proxyPath)) continue;
         const v = this.voice(it.clip, m);
         audible.add(it.clip.id);
-        const rate = it.clip.speed * s.shuttle;
+        const rate = mediaRate(speedAt(it.clip, t - it.clip.start) * s.shuttle);
         if (Math.abs(v.el.playbackRate - rate) > 1e-3) v.el.playbackRate = rate;
         const want = it.srcTime;
         v.gain.gain.value = it.clip.volume * fadeGain(it.clip, t);
@@ -302,7 +302,7 @@ export class PreviewEngine {
         const v = this.video(it.clip, m);
         const want = Math.max(0, Math.min(it.srcTime, (m.duration || 1e9) - 0.04));
         if (!scrubMode) {
-          const rate = it.clip.speed * s.shuttle;
+          const rate = mediaRate(speedAt(it.clip, t - it.clip.start) * s.shuttle);
           if (Math.abs(v.el.playbackRate - rate) > 1e-3) v.el.playbackRate = rate;
           if (v.el.paused) { v.el.currentTime = want; v.el.play().catch(() => {}); }
           else if (Math.abs(v.el.currentTime - want) > 0.25) v.el.currentTime = want;
@@ -387,3 +387,6 @@ function fadeGain(c: Clip, t: number) {
 let engine: PreviewEngine | null = null;
 export const getEngine = () => engine;
 export const setEngine = (e: PreviewEngine | null) => { engine = e; };
+
+/** Clamp a playback rate to what HTMLMediaElement supports. */
+const mediaRate = (r: number) => Math.max(0.0625, Math.min(16, r));

@@ -3,9 +3,10 @@
 import React from 'react';
 import { useStore } from '../store';
 import type { Clip, KeyProp, TitleData, Transform, TransitionType } from '../types';
-import { baseValue, formatTC, fromDb, keyframeTimes, kfValueAt, removeKeyframe, setKeyframe, snapFrame, toDb } from '../model';
+import { baseValue, formatTC, fromDb, hasSpeedRamp, keyframeTimes, kfValueAt, removeKeyframe, setKeyframe, snapFrame, speedAt, SPEED_RAMP_PRESETS, srcDurationOf, toDb } from '../model';
+import type { SpeedRampPreset } from '../model';
 import { Section, Select, Slider, TextField, Toggle } from './ui';
-import { changeSpeed } from './Timeline';
+import { changeSpeed, changeSpeedRamp } from './Timeline';
 
 export default function Inspector() {
   const selection = useStore((s) => s.selection);
@@ -118,10 +119,54 @@ function ClipInspector({ clip: c, count, audioPartner }: { clip: Clip; count: nu
           <div className="btn-row">
             {[25, 50, 100, 200, 400].map((v) => <button key={v} className="small-btn" onClick={() => changeSpeed([c.id], v / 100)}>{v}%</button>)}
           </div>
-          <div className="dim small">Speed changes keep the same footage, so the clip gets longer or shorter. Audio pitch is preserved.</div>
+          <SpeedRampEditor clip={c} />
+          <div className="dim small">Speed changes keep the same footage, so the clip gets longer or shorter. Audio pitch is preserved.{hasSpeedRamp(c) ? ' Setting a fixed speed turns the ramp off.' : ''}</div>
         </Section>
       )}
       {audioClip && <AudioSection clip={audioClip} />}
+    </>
+  );
+}
+
+/** Which preset a clip's ramp matches (keys at the preset's fractions of the clip), 'custom' after splits/trims. */
+function rampPresetOf(c: Clip): SpeedRampPreset | 'custom' {
+  const keys = c.speedKeys;
+  if (!keys?.length) return 'off';
+  const hit = SPEED_RAMP_PRESETS.find((pr) => pr.points.length === keys.length &&
+    pr.points.every(([f, v], i) => Math.abs(keys[i].t - f * c.duration) < 1e-3 && Math.abs(keys[i].v - v) < 1e-3));
+  return hit ? hit.id : 'custom';
+}
+
+/** Speed ramp presets plus a small graph of the clip's speed over time (dashed line = 100%). */
+function SpeedRampEditor({ clip: c }: { clip: Clip }) {
+  const playhead = useStore((s) => s.playhead);
+  const cur = rampPresetOf(c);
+  const options: { value: SpeedRampPreset | 'custom'; label: string }[] = SPEED_RAMP_PRESETS.map((pr) => ({ value: pr.id, label: pr.label }));
+  if (cur === 'custom') options.push({ value: 'custom', label: 'Custom (edited)' });
+  const W = 220, H = 44, N = 60;
+  const ramp = hasSpeedRamp(c);
+  const vals = Array.from({ length: N + 1 }, (_, i) => speedAt(c, (i / N) * c.duration));
+  const top = Math.max(1.25, ...vals) * 1.1;
+  const y = (v: number) => H - 2 - (v / top) * (H - 4);
+  const path = vals.map((v, i) => `${i ? 'L' : 'M'}${((i / N) * W).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+  const ph = (playhead - c.start) / c.duration;
+  return (
+    <>
+      <Select label="Speed ramp" value={cur} options={options} onChange={(v) => {
+        const pr = SPEED_RAMP_PRESETS.find((x) => x.id === v);
+        if (pr) changeSpeedRamp([c.id], pr.points);
+      }} />
+      {ramp && (
+        <div className="speed-ramp-graph" title={`Speed over the clip · uses ${srcDurationOf(c).toFixed(2)}s of source`}>
+          <svg width="100%" height={H} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none">
+            <line x1={0} x2={W} y1={y(1)} y2={y(1)} stroke="currentColor" strokeOpacity={0.35} strokeDasharray="3 3" />
+            <path d={`${path} L${W},${H} L0,${H} Z`} style={{ fill: "var(--sel)", fillOpacity: 0.18 }} />
+            <path d={path} style={{ fill: "none", stroke: "var(--sel)", strokeWidth: 1.5 }} vectorEffect="non-scaling-stroke" />
+            {ph >= 0 && ph <= 1 && <line x1={ph * W} x2={ph * W} y1={0} y2={H} stroke="#ff5050" strokeWidth={1} vectorEffect="non-scaling-stroke" />}
+          </svg>
+          <div className="dim small">{Math.round(Math.min(...vals) * 100)}% – {Math.round(Math.max(...vals) * 100)}%</div>
+        </div>
+      )}
     </>
   );
 }

@@ -1,7 +1,7 @@
 // Clip tools that need the main process (e.g. grabbing a still frame).
 import { useStore } from './store';
 import { api } from './api';
-import { formatTC, sourceTime } from './model';
+import { formatTC, sourceTime, srcDurationOf } from './model';
 import { renderStill } from './engine/exporter';
 import { withLinked } from './store';
 
@@ -31,7 +31,7 @@ export async function reverseClip(clipId: string) {
   const c = s.project.clips.find((x) => x.id === clipId);
   const m = c && s.project.media.find((x) => x.id === c.mediaId);
   if (!c || !m || m.kind !== 'video') { s.toast('Reverse works on video clips'); return; }
-  const srcDur = c.duration * c.speed;
+  const srcDur = srcDurationOf(c);
   s.toast(`Reversing ${c.name}…`);
   try {
     const out = await api.reverseRange(m.path, c.in, srcDur, !!m.audioCodec);
@@ -57,7 +57,7 @@ export async function stabilizeClip(clipId: string, strength = 0.5) {
   if (!c || !m || m.kind !== 'video') { s.toast('Stabilize works on video clips'); return; }
   s.toast(`Stabilizing ${c.name}… (this analyses every frame, so it can take a while)`);
   try {
-    const out = await api.stabilizeRange(m.path, c.in, c.duration * c.speed, !!m.audioCodec, strength);
+    const out = await api.stabilizeRange(m.path, c.in, srcDurationOf(c), !!m.audioCodec, strength);
     await useStore.getState().importPaths([out]);
     const st = useStore.getState().project.media.find((x) => x.path === out);
     if (!st) throw new Error('could not import the stabilized file');

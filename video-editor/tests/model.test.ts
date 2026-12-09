@@ -788,3 +788,80 @@ describe('keyboard edits', () => {
     expect(g.map((x) => [x.title, x.items.length])).toEqual([['Editing', 2], ['Source Viewer', 3]]);
   });
 });
+
+import { applySpeedRamp, headShift, speedAt, srcDurationOf, srcOffsetAt, timeForSrcOffset, SPEED_RAMP_PRESETS } from '../src/model';
+
+describe('speed ramps', () => {
+  const ramp = (extra = {}) => clip(10, 4, { in: 2, speedKeys: [{ t: 0, v: 1 }, { t: 2, v: 3 }], ...extra });
+
+  it('speedAt interpolates linearly and holds outside the keys', () => {
+    const c = ramp();
+    expect(speedAt(c, -1)).toBe(1);
+    expect(speedAt(c, 1)).toBeCloseTo(2);
+    expect(speedAt(c, 3)).toBe(3);
+    expect(speedAt(clip(0, 2, { speed: 1.5 }), 1)).toBe(1.5);
+  });
+
+  it('srcOffsetAt is the exact integral of speed', () => {
+    const c = ramp();
+    expect(srcOffsetAt(c, 1)).toBeCloseTo(1.5); // trapezoid 1..2
+    expect(srcOffsetAt(c, 2)).toBeCloseTo(4); // 1..3 over 2s
+    expect(srcOffsetAt(c, 4)).toBeCloseTo(10); // + 3 * 2
+    expect(srcOffsetAt(c, -1)).toBeCloseTo(-1); // held speed 1 before the start
+    expect(srcDurationOf(c)).toBeCloseTo(10);
+    // numeric check against a fine Riemann sum
+    let sum = 0; const n = 4000;
+    for (let i = 0; i < n; i++) sum += speedAt(c, ((i + 0.5) / n) * 3.3) * (3.3 / n);
+    expect(srcOffsetAt(c, 3.3)).toBeCloseTo(sum, 6);
+    expect(sourceTime(c, 12)).toBeCloseTo(6);
+    // constant-speed clips are unchanged
+    expect(sourceTime(clip(10, 5, { in: 2, speed: 0.5 }), 12)).toBe(3);
+  });
+
+  it('sourceTime is monotonic and timeForSrcOffset inverts it', () => {
+    const c = ramp({ speedKeys: [{ t: 0, v: 1 }, { t: 1, v: 0.1 }, { t: 2, v: 8 }, { t: 3, v: 0.25 }] });
+    let prev = -Infinity;
+    for (let t = 9; t <= 15; t += 0.01) { const s = sourceTime(c, t); expect(s).toBeGreaterThan(prev); prev = s; }
+    for (const lt of [-0.5, 0.3, 1.5, 2.7, 3.9]) expect(timeForSrcOffset(c, srcOffsetAt(c, lt))).toBeCloseTo(lt, 6);
+    expect(timeForSrcOffset(c, Infinity)).toBe(Infinity);
+  });
+
+  it('splitting keeps the ramp continuous', () => {
+    const c = ramp();
+    const [l, r] = splitClip(c, 11)!;
+    expect(l.speedKeys).toEqual(c.speedKeys);
+    expect(r.in).toBeCloseTo(sourceTime(c, 11));
+    expect(r.speedKeys![0]).toEqual({ t: 0, v: 2 });
+    for (const t of [11, 11.5, 12.5, 13.9]) expect(sourceTime(r, t)).toBeCloseTo(sourceTime(c, t));
+    expect(srcDurationOf(l) + srcDurationOf(r)).toBeCloseTo(srcDurationOf(c));
+    // clearRange right pieces too
+    const out = clearRange([c], 't1', 10.5, 11.5, new Set());
+    const right = out.find((x) => x.start === 11.5)!;
+    expect(sourceTime(right, 13)).toBeCloseTo(sourceTime(c, 13));
+    // headShift without a ramp adds no speedKeys
+    expect('speedKeys' in headShift(clip(0, 2), 1)).toBe(false);
+  });
+
+  it('roll limits respect the source end of a ramped clip', () => {
+    const a = ramp({ id: 'A', start: 0, in: 0 }), b = clip(4, 4, { id: 'B', in: 0 });
+    // A uses 10s of source; with 12s available it can grow until ∫ = 12 → 4 + 2/3s
+    const r = rollEdit([a, b], [{ left: 'A', right: 'B' }], 5, 30, () => 12);
+    expect(r.delta).toBeCloseTo(2 / 3, 4);
+    expect(srcDurationOf(r.clips.find((x) => x.id === 'A')!)).toBeCloseTo(12, 4);
+  });
+
+  it('applying a preset keeps the source range and solves the duration', () => {
+    const c = clip(0, 4, { in: 1, speed: 1 });
+    for (const p of SPEED_RAMP_PRESETS.filter((x) => x.points.length)) {
+      const r = applySpeedRamp(c, p.points, 30);
+      expect(srcDurationOf(r)).toBeCloseTo(4, 1); // within a frame of snapping
+      expect(r.in).toBe(1);
+      expect(r.speedKeys![r.speedKeys!.length - 1].t).toBeCloseTo(r.duration);
+    }
+    const up = applySpeedRamp(c, [[0, 1], [1, 3]], 30); // mean speed 2 → half as long
+    expect(up.duration).toBeCloseTo(2);
+    const off = applySpeedRamp(up, [], 30);
+    expect(off.speedKeys).toBeUndefined();
+    expect(off.duration).toBeCloseTo(4);
+  });
+});
