@@ -13,6 +13,7 @@ export const Icon = {
   move: () => <S><path d="M12 2v20M2 12h20M12 2l-3 3M12 2l3 3M12 22l-3-3M12 22l3-3M2 12l3-3M2 12l3 3M22 12l-3-3M22 12l-3 3" /></S>,
   rotate: () => <S><path d="M20 12a8 8 0 1 1-3-6.2" /><path d="M20 4v5h-5" /></S>,
   scale: () => <S><rect x="3" y="11" width="10" height="10" /><path d="M13 11l8-8M15 3h6v6" /></S>,
+  workplane: () => <S><path d="M3 15l7-5h11l-7 5z" /><path d="M8 12.5l7 0M10 10l-3 5M14 10l-3 5M18 10l-3 5" opacity={0.5} /><path d="M12 3v5" /></S>,
   measure: () => <S><path d="M3 17L17 3l4 4L7 21z" /><path d="M7 13l2 2M10 10l2 2M13 7l2 2" /></S>,
   extrude: () => <S><path d="M4 16l8 4 8-4M4 16l8-4 8 4" /><path d="M12 12V3M9 6l3-3 3 3" /></S>,
   inset: () => <S><rect x="3" y="3" width="18" height="18" /><rect x="8" y="8" width="8" height="8" /></S>,

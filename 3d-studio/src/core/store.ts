@@ -7,7 +7,9 @@ import { MeshData } from './mesh';
 
 export type Mode = 'object' | 'edit' | 'sculpt';
 export type SelMode = 'vert' | 'edge' | 'face';
-export type Tool = 'select' | 'move' | 'rotate' | 'scale' | 'measure';
+export type Tool = 'select' | 'move' | 'rotate' | 'scale' | 'measure' | 'workplane';
+/** a custom workplane: origin, normal (its Z) and X axis, in world space */
+export type Workplane = { o: [number, number, number]; n: [number, number, number]; x: [number, number, number] };
 export type Shading = 'wire' | 'solid' | 'material' | 'render';
 
 export interface EditSel {
@@ -74,6 +76,7 @@ export interface AppState {
   timelineOpen: boolean;
   /** section view: cut the models with a plane to look inside */
   section: { axis: 'x' | 'y' | 'z'; pos: number; flip: boolean } | null;
+  workplane: Workplane | null;
   rightTab: 'object' | 'modifiers' | 'material' | 'scene';
   brush: import('../viewport/sculpt').BrushSettings;
   libraryOpen: boolean;
@@ -149,6 +152,7 @@ export const useApp = create<AppState>((set, get) => ({
   autoKey: true,
   timelineOpen: true,
   section: null,
+  workplane: null,
 
   commit: (label, doc, extra) => {
     const s = get();

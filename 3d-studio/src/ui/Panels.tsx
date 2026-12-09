@@ -28,6 +28,7 @@ export function Toolbar() {
     { id: 'rotate', icon: 'rotate', label: 'Rotate', key: 'E' },
     { id: 'scale', icon: 'scale', label: 'Scale', key: 'R' },
     { id: 'measure', icon: 'measure', label: 'Measure', key: 'M' },
+    { id: 'workplane', icon: 'workplane', label: 'Workplane: click a face to build on it (click empty space to reset)', key: 'Shift+W' },
   ];
   const run = (def: any, params: any) => useApp.getState().runOp(def, params);
   return (
@@ -181,7 +182,8 @@ export function Library() {
     const s = useApp.getState();
     if (s.mode === 'edit') s.set({ mode: 'object' });
     // place next to existing things so new shapes don't pile up invisibly inside each other
-    s.runOp(Ops.addPrimitive, { kind });
+    const wp = s.workplane;
+    s.runOp(Ops.addPrimitive, wp ? { kind, at: wp.o, normal: wp.n } : { kind });
     if (asHole) toggleHole();
   };
   return (
@@ -198,7 +200,7 @@ export function Library() {
         ))}
         <button className="shape" draggable title="3D text: click to add, then type in the panel on the right"
           onDragStart={(e) => { e.dataTransfer.setData('application/x-facet-shape', 'text'); e.dataTransfer.effectAllowed = 'copy'; }}
-          onClick={() => { const s = useApp.getState(); if (s.mode === 'edit') s.set({ mode: 'object' }); s.runOp(Ops.addText, {}); if (asHole) toggleHole(); s.set({ rightTab: 'object' }); }}>
+          onClick={() => { const s = useApp.getState(); if (s.mode === 'edit') s.set({ mode: 'object' }); const wp = s.workplane; s.runOp(Ops.addText, wp ? { at: wp.o, normal: wp.n } : {}); if (asHole) toggleHole(); s.set({ rightTab: 'object' }); }}>
           <svg width={38} height={38} viewBox="0 0 40 40"><text x="20" y="29" textAnchor="middle" fontSize="24" fontWeight="700" fill="#8fb6f2" stroke="#1f2b3d" strokeWidth="0.6" fontFamily="Helvetica, Arial">Aa</text></svg>
           <span>Text</span>
         </button>

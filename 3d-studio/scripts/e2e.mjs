@@ -288,6 +288,32 @@ try {
   check(await S(() => window.__facet.store.getState().history.at(-1).label) === 'Insert Name tag', 'clicking a saved part inserts it');
   await shot('07d-my-parts');
 
+  // workplane: click the +X side of a box, then a new shape stands on that side
+  const wpb = await S(() => {
+    const { store, ops, engine: e } = window.__facet;
+    store.getState().runOp(ops.addPrimitive, { kind: 'box', at: [-200, 200, 0], params: { w: 40, d: 40, h: 40 } });
+    const id = store.getState().active;
+    e.frameSelection();
+    return id;
+  });
+  await page.waitForTimeout(300);
+  const sidePt = await S((id) => {
+    const { store, engine: e } = window.__facet;
+    const o = store.getState().doc.objects[id];
+    const r = e.canvas.getBoundingClientRect();
+    const q = e.projectToScreen(e.pivot.position.clone().set(o.t.p[0] + 20, o.t.p[1] - 5, o.t.p[2]));
+    return { x: r.left + q.x, y: r.top + q.y };
+  }, wpb);
+  await page.keyboard.press('Shift+KeyW');
+  await page.mouse.click(sidePt.x, sidePt.y);
+  const wp = await S(() => window.__facet.store.getState().workplane);
+  check(wp && Math.abs(wp.n[0] - 1) < 1e-3, `workplane tool picks the side face (${JSON.stringify(wp)})`);
+  await page.click('.shape[title^="Cylinder"]');
+  const onSide = await S(() => { const s = window.__facet.store.getState(); const o = s.doc.objects[s.active]; return { p: o.t.p, r: o.t.r }; });
+  check(Math.abs(onSide.p[0] - (-200 + 20 + 10)) < 0.01 && Math.abs(Math.abs(onSide.r[1]) - 90) < 0.01, `new shape stands on the workplane (${JSON.stringify(onSide)})`);
+  await shot('09c-workplane');
+  await S(() => window.__facet.store.getState().set({ workplane: null }));
+
   // export / print check dialogs
   await S(() => window.__facet.store.getState().set({ dialog: 'printCheck' }));
   await shot('10-printcheck');

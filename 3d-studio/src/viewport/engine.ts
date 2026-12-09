@@ -56,6 +56,8 @@ export class Engine {
   activeView = 0;
   entries = new Map<string, Entry>();
   grid = createGrid();
+  /** marks a custom workplane on the face it sits on */
+  wpDecal = createGrid(true);
   bed: THREE.LineSegments;
   gizmo: TransformControls;
   pivot = new THREE.Object3D();
@@ -113,7 +115,8 @@ export class Engine {
     for (const r of this.rigs.slice(1)) r.locked = true;
 
     // scene setup
-    this.scene.add(this.root, this.overlay, this.grid, this.defaultLights);
+    this.scene.add(this.root, this.overlay, this.grid, this.wpDecal, this.defaultLights);
+    this.wpDecal.visible = false;
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.envMap = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     const hemi = new THREE.HemisphereLight('#dfe8ff', '#3a3530', 1.4);
@@ -277,12 +280,54 @@ export class Engine {
     }
     if (!prev || prev.showGrid !== s.showGrid || prev.showBed !== s.showBed || prev.doc.settings !== s.doc.settings) {
       this.grid.visible = s.showGrid;
+      this.wpDecal.visible = !!s.workplane && s.showGrid;
       this.syncBed(s);
     }
     if (!prev || prev.measure !== s.measure) this.syncMeasure(s);
     if (!prev || prev.section !== s.section) this.syncSection(s);
+    if (!prev || prev.workplane !== s.workplane) {
+      this.grid.matrix.copy(this.wpMatrix(s)).multiply(new THREE.Matrix4().makeScale(20000, 20000, 1));
+      this.grid.matrixWorldNeedsUpdate = true;
+      this.wpDecal.matrix.copy(this.grid.matrix);
+      this.wpDecal.matrixWorldNeedsUpdate = true;
+      this.wpDecal.visible = !!s.workplane && s.showGrid;
+    }
     if (!prev || prev.doc !== s.doc || prev.mode !== s.mode || prev.active !== s.active || prev.shading !== s.shading) this.syncSculpt(s);
     this.invalidate();
+  }
+
+  // ------------------------------------------------------------ workplane
+  /** World matrix of the current workplane (identity = the normal XY grid). */
+  wpMatrix(s: AppState = useApp.getState()): THREE.Matrix4 {
+    const wp = s.workplane;
+    if (!wp) return new THREE.Matrix4();
+    const z = new THREE.Vector3(...wp.n).normalize();
+    const x = new THREE.Vector3(...wp.x).normalize();
+    const y = new THREE.Vector3().crossVectors(z, x);
+    return new THREE.Matrix4().makeBasis(x, y, z).setPosition(...wp.o);
+  }
+
+  /** Make a workplane on a surface point: X follows world X (or Y when the face looks along X). */
+  static workplaneFrom(point: THREE.Vector3, normal: THREE.Vector3) {
+    const n = normal.clone().normalize();
+    let ref = new THREE.Vector3(1, 0, 0);
+    if (Math.abs(n.dot(ref)) > 0.9) ref = new THREE.Vector3(0, 1, 0);
+    const x = ref.sub(n.clone().multiplyScalar(ref.dot(n))).normalize();
+    const r = (v: number) => Math.round(v * 1e6) / 1e6;
+    return { o: point.toArray().map(r) as [number, number, number], n: n.toArray().map(r) as [number, number, number], x: x.toArray().map(r) as [number, number, number] };
+  }
+
+  /** Point on the workplane under the cursor, snapped to the workplane grid. */
+  private workplanePoint(rc: THREE.Raycaster, snap: number): THREE.Vector3 | null {
+    const m = this.wpMatrix();
+    const n = new THREE.Vector3().setFromMatrixColumn(m, 2);
+    const o = new THREE.Vector3().setFromMatrixPosition(m);
+    const p = new THREE.Vector3();
+    if (!rc.ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(n, o), p)) return null;
+    const local = p.applyMatrix4(m.clone().invert());
+    if (snap > 0) { local.x = Math.round(local.x / snap) * snap; local.y = Math.round(local.y / snap) * snap; }
+    local.z = 0;
+    return local.applyMatrix4(m);
   }
 
   // ------------------------------------------------------------ section view
@@ -687,7 +732,7 @@ export class Engine {
   private syncGizmo(s: AppState) {
     const tool = s.tool;
     const show = (() => {
-      if (tool === 'select' || tool === 'measure' || s.mode === 'sculpt') return false;
+      if (tool === 'select' || tool === 'measure' || tool === 'workplane' || s.mode === 'sculpt') return false;
       if (s.mode === 'edit') {
         const o = s.active ? s.doc.objects[s.active] : null;
         return !!o?.mesh && Ops.selVerts(o.mesh, s.editSel, s.selMode).length > 0;
@@ -858,7 +903,7 @@ export class Engine {
     if (!nav && e.button === 0 && s.mode === 'sculpt') { this.strokeStart(e); return; }
     // pressing on an object (object mode) prepares a drag along the workplane
     this.planeDrag = null;
-    if (!nav && e.button === 0 && s.mode === 'object' && s.tool !== 'measure') {
+    if (!nav && e.button === 0 && s.mode === 'object' && s.tool !== 'measure' && s.tool !== 'workplane') {
       const hit = this.pickObject(this.rayFrom(e));
       if (hit) {
         let id = hit.id;
@@ -908,6 +953,33 @@ export class Engine {
         const under = this.pickObject(down, pd.exclude);
         pd.resting = !!under && Math.abs(under.point.z - pd.minZ) < 0.5;
       }
+    }
+    if (s.workplane) {
+      // custom workplane: slide along it, snapping in its own grid
+      const m = this.wpMatrix(s);
+      const n = new THREE.Vector3().setFromMatrixColumn(m, 2);
+      const q = new THREE.Vector3();
+      if (!this.rayFrom(e).ray.intersectPlane(new THREE.Plane().setFromNormalAndCoplanarPoint(n, pd.start), q)) return;
+      const rot = new THREE.Matrix4().extractRotation(m);
+      const local = q.sub(pd.start).applyMatrix4(rot.clone().invert());
+      const sn = s.snapOn ? s.doc.settings.snap : 0;
+      if (sn > 0) { local.x = Math.round(local.x / sn) * sn; local.y = Math.round(local.y / sn) * sn; }
+      if (e.shiftKey) { if (Math.abs(local.x) > Math.abs(local.y)) local.y = 0; else local.x = 0; }
+      local.z = 0;
+      const dw = local.clone().applyMatrix4(rot);
+      pd.delta = dw;
+      const T = new THREE.Matrix4().makeTranslation(dw.x, dw.y, dw.z);
+      for (const [id, w] of pd.worlds) {
+        const en = this.entries.get(id);
+        if (!en) continue;
+        const parentW = en.obj.parent ? en.obj.parent.matrixWorld : new THREE.Matrix4();
+        en.obj.matrix.copy(parentW.clone().invert().multiply(T.clone().multiply(w)));
+        en.obj.matrixWorldNeedsUpdate = true;
+      }
+      this.root.updateMatrixWorld(true);
+      useApp.getState().set({ message: `Move on workplane  ${local.x.toFixed(2)}, ${local.y.toFixed(2)} mm`, messageAt: Date.now() });
+      this.invalidate();
+      return;
     }
     // snap to surface: over the top of another object, sit on it; stepping off a stack lands on the workplane
     const under = e.altKey ? null : this.pickObject(this.rayFrom(e), pd.exclude);
@@ -1081,6 +1153,17 @@ export class Engine {
     if (s.mode === 'sculpt') return;
     const rc = this.rayFrom(e);
     if (s.tool === 'measure') { this.measureClick(rc); return; }
+    if (s.tool === 'workplane' && s.mode === 'object') {
+      const hit = this.pickObject(rc);
+      if (hit?.normal) {
+        s.set({ workplane: Engine.workplaneFrom(hit.point, hit.normal), tool: 'select' });
+        s.toast('Workplane set on that face. New shapes land here. View › Reset workplane to go back.');
+      } else {
+        s.set({ workplane: null, tool: 'select' });
+        s.toast('Workplane reset to the grid');
+      }
+      return;
+    }
     if (s.mode === 'edit') { this.editClick(e, rc, additive, alt); return; }
     const hit = this.pickObject(rc);
     if (!hit) { if (!additive) s.select([]); return; }
@@ -1319,6 +1402,10 @@ export class Engine {
     const sn = (x: number) => (snap > 0 ? Math.round(x / snap) * snap : x);
     if (hit && hit.normal && hit.normal.z > 0.999) return new THREE.Vector3(sn(hit.point.x), sn(hit.point.y), hit.point.z);
     if (hit && hit.normal) { this.lastDropNormal = hit.normal.clone().normalize(); return hit.point.clone(); }
+    if (s.workplane) {
+      const q = this.workplanePoint(rc, snap);
+      if (q) { const n = new THREE.Vector3(...s.workplane.n); if (n.z < 0.999) this.lastDropNormal = n.normalize(); return q; }
+    }
     const p = new THREE.Vector3();
     if (rc.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), 0), p)) return new THREE.Vector3(sn(p.x), sn(p.y), 0);
     return new THREE.Vector3(0, 0, 0);
@@ -1687,7 +1774,7 @@ export class Engine {
     this.aoPass!.camera = cam;
     const hidden: THREE.Object3D[] = [];
     const hide = (o: THREE.Object3D) => { if (o.visible) { o.visible = false; hidden.push(o); } };
-    hide(this.grid); hide(this.bed);
+    hide(this.grid); hide(this.wpDecal); hide(this.bed);
     for (const [, e] of this.entries) if (e.helper) hide(e.helper);
     this.renderer.setScissorTest(false);
     this.renderer.setViewport(0, 0, w, h);
@@ -1718,6 +1805,10 @@ export class Engine {
       const dist = v.rig.useOrtho ? (v.rig.ortho.top - v.rig.ortho.bottom) * 0.8 : v.rig.distance;
       mat.uniforms.uCell.value = gridCellFor(dist) * (dist > 400 ? 1 : 1);
       mat.uniforms.uFade.value = Math.max(400, dist * 6);
+      const dm = this.wpDecal.material as THREE.ShaderMaterial;
+      dm.uniforms.uCell.value = mat.uniforms.uCell.value;
+      dm.uniforms.uFade.value = mat.uniforms.uFade.value;
+      dm.uniforms.uRadius.value = Math.max(20, dist * 0.2);
       // the gizmo only appears in the view being worked in
       gizmoHelper.visible = gizmoVisible && i === this.activeView && !forSnapshot;
       if (gizmoHelper.visible) { this.gizmo.camera = cam; gizmoHelper.updateMatrixWorld(true); }

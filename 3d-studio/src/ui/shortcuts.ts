@@ -66,6 +66,7 @@ export const SHORTCUTS: Shortcut[] = [
   { group: 'Mesh editing', keys: 'Shift+N', label: 'Recalculate normals', when: 'edit' },
   { group: 'Mesh editing', keys: 'Alt+click edge', label: 'Select edge loop', when: 'edit' },
   { group: 'Objects', keys: 'Mod+C / Mod+X / Mod+V', label: 'Copy / cut / paste (works between projects)', when: 'object' },
+  { group: 'Objects', keys: 'Shift+W', label: 'Workplane tool (click a face to build on it)', when: 'object' },
   { group: 'View', keys: 'Alt+X', label: 'Section view (cut models open)' },
   { group: 'Animation', keys: 'Space', label: 'Play / pause' },
   { group: 'Animation', keys: 'K', label: 'Insert keyframe for selection' },
@@ -150,7 +151,7 @@ export function handleKey(e: KeyboardEvent) {
       return handled();
     case 'delete': case 'backspace': A.deleteSelection(); return handled();
     case 'q': s.set({ tool: 'select' }); return handled();
-    case 'w': s.set({ tool: 'move' }); return handled();
+    case 'w': s.set({ tool: e.shiftKey ? 'workplane' : 'move' }); if (e.shiftKey) s.toast('Workplane: click a face to build on it, or empty space to reset'); return handled();
     case 'e': if (edit && e.shiftKey) { runOp(Ops.extrude, { distance: 5 }); return handled(); } s.set({ tool: 'rotate' }); return handled();
     case 'r': s.set({ tool: 'scale' }); return handled();
     case 'm': s.set({ tool: 'measure' }); s.toast('Measure: click two points (snaps to corners). Esc clears.'); return handled();

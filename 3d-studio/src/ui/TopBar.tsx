@@ -174,6 +174,7 @@ export function TopBar() {
     { label: 'Single / quad view', key: `${M}\\`, run: () => set({ layout: layout === 'quad' ? 'single' : 'quad' }) },
     { label: 'X-ray', key: 'Alt+Z', run: () => set({ xray: !xray }) },
     { label: 'Toggle grid', run: () => set({ showGrid: !useApp.getState().showGrid }) },
+    { label: 'Reset workplane', run: () => { set({ workplane: null }); } },
     { label: 'Section view (cut open)', key: 'Alt+X', run: () => toggleSection() },
     { label: 'Toggle timeline', run: () => set({ timelineOpen: !useApp.getState().timelineOpen }) },
     { label: 'Toggle print bed', run: () => set({ showBed: !useApp.getState().showBed }) },

@@ -9,18 +9,15 @@ page.on('pageerror', (e) => console.log('[pageerror]', String(e)));
 await page.goto(`http://localhost:${PORT}/?empty`);
 await page.waitForTimeout(1500);
 const S = (f, a) => page.evaluate(f, a);
-const ss = await S(() => {
-  const { store, engine: e, ops } = window.__facet;
-  const st = store.getState();
-  st.runOp(ops.addPrimitive, { kind: 'box', at: [0, 0, 0] });
-  const boxId = store.getState().active;
-  st.runOp(ops.addPrimitive, { kind: 'cylinder', at: [40, 0, 0], params: { r: 5, h: 10 } });
-  const cylId = store.getState().active;
-  store.getState().select([boxId, cylId]); e.frameSelection(); store.getState().select([cylId]);
-  return { boxId, cylId };
+await S(() => {
+  const { store, ops, engine: e } = window.__facet;
+  store.getState().runOp(ops.addPrimitive, { kind: 'box', at: [0, 0, 0], params: { w: 40, d: 40, h: 40 } });
+  e.frameSelection();
+  store.getState().set({ workplane: { o: [20, 0, 20], n: [1, 0, 0], x: [0, 1, 0] } });
 });
-await S(() => { const s = window.__facet.store.getState(); s.set({ section: { axis: 'y', pos: 0, flip: false } }); });
-await page.waitForTimeout(300);
-console.log(await S(() => { const e = window.__facet.engine; const out = []; for (const [id, en] of e.entries) out.push([id, en.mesh?.material?.clippingPlanes?.length, en.mesh?.material?.type, !!en.cap, e.clipOn, e.clipPlane.normal.toArray(), e.clipPlane.constant, e.renderer.localClippingEnabled]); return out; }));
+await page.waitForTimeout(500);
 await page.screenshot({ path: '/tmp/dbg.png' });
+await S(() => { const { store } = window.__facet; store.getState().set({ workplane: { o: [0, 0, 40], n: [0, 0, 1], x: [1, 0, 0] } }); });
+await page.waitForTimeout(300);
+await page.screenshot({ path: '/tmp/dbg2.png' });
 await browser.close(); server.close();

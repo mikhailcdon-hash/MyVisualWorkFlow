@@ -54,6 +54,7 @@ developer the first time: right-click the app › **Open** › **Open**.)
 | Exact sizes | Type into **Position / Rotation / Size** on the right. You can type maths like `20+5`, `1in` or `3cm`. Drag a number left/right to scrub it |
 | Stack shapes | Drag a shape over another one: it climbs on top and sits on its surface. Drag it off and it lands back on the grid (hold **Alt** to slide without climbing). Shapes dragged from the panel onto the side of another shape stand on that face |
 | Reuse your designs | Select something and click **＋ Save selection as part** (left panel). It appears under **My parts** in every project: click or drag it in. **⌘C / ⌘V** also copy and paste between projects |
+| Build on a face | Pick the **Workplane** tool (**⇧W**, the last tool on the left bar) and click any face: the grid moves onto it, and new shapes stand on that face. Click empty space with the tool (or *View › Reset workplane*) to go back |
 | Make a hole | Select a shape and press **Shift+H** (or click **Hole** on the right) |
 | Combine | Select solids and holes, press **⌘G**. Holes are cut out, solids are joined |
 | Edit the mesh | Press **Tab** (or double-click a shape). **1 / 2 / 3** choose vertices / edges / faces. **Shift+E** extrude, **I** inset, **⌘B** bevel, **⌘R** loop cut (then click an edge) |
@@ -68,7 +69,7 @@ developer the first time: right-click the app › **Open** › **Open**.)
 | Make a video | Click **● Video** on the timeline: record the animation, or a turntable that spins the camera around your model |
 | All shortcuts | **⌘/** |
 
-## What's inside (v0.5)
+## What's inside (v0.6)
 
 - **Viewport:** orbit/pan/zoom-to-cursor, single or four-view layout (Top/Front/Right/Perspective),
   perspective/orthographic, smart grid, print-bed outline, X-ray, size label, measuring tool.
@@ -102,6 +103,8 @@ developer the first time: right-click the app › **Open** › **Open**.)
   60 mm across. Holes inside letters/shapes are kept.
 - **Hollow for printing:** *Object › Hollow for printing* (or the button in Print check) keeps an
   even wall (2 mm by default) and can add a drain hole for resin printers. Saves material.
+- **Workplane:** put the grid on any face (even slanted ones) and build from there; dragging and
+  snapping follow the workplane's own grid.
 - **Section view:** cut models open along X/Y/Z to check walls and insides.
 - **My parts:** save any selection (groups, holes, materials and modifiers included) as a reusable
   part with a thumbnail. Export/import the whole library as a `.facetparts` file to back it up or
@@ -112,12 +115,11 @@ developer the first time: right-click the app › **Open** › **Open**.)
 Next up (roughly in order):
 
 Done so far: sculpting basics, 3D text, animation timeline + video recording, snap-to-surface,
-SVG import, hollow for printing, section view, My parts library, copy/paste.
+SVG import, hollow for printing, section view, My parts library, copy/paste, movable workplane.
 
 Next up (roughly in order):
 
-1. Movable workplane (set the grid onto any face and build from there)
-2. Animation curves editor, camera animation, rendering image sequences
+1. Animation curves editor, camera animation, rendering image sequences
 3. Wall-thickness heat map in Print check
 4. WebGPU path-traced final renders
 
@@ -130,6 +132,8 @@ Next up (roughly in order):
 - **Rendered mode** is high-quality real-time (shadows, reflections, ambient occlusion). I tried a
   GPU path tracer, but the WebGL version no longer works with current three.js; a WebGPU path
   tracer is on the roadmap.
+- **The grid never hides your model:** it is drawn underneath everything, and a custom workplane
+  is marked on its face with a small fading patch.
 - **Hollow** uses an "even thickness" offset (exact on flat faces and box corners). Very thin or
   detailed parts can self-intersect when hollowed; use the Section view to check.
 - **Animation** keys whole-object transforms (position, rotation, scale) with smooth ease-in/out.
