@@ -12,24 +12,29 @@ import { freezeFrame } from '../tools';
 const HEADER_W = 178;
 const RULER_H = 26;
 const ROW_H: Record<Track['kind'], number> = { video: 62, audio: 54 };
+const SIZE_MUL = [0.62, 1, 1.6];
 const EDGE_PX = 7;
 
 interface Row { track: Track; y: number; h: number }
 
 function useRows(p: Project): Row[] {
+  const size = useStore((s) => s.trackSize);
   return useMemo(() => {
+    const H = (k: Track['kind']) => Math.round(ROW_H[k] * SIZE_MUL[size]);
     let y = 0;
     const out: Row[] = [];
     const ordered = [...p.tracks.filter((t) => t.kind === 'video'), ...p.tracks.filter((t) => t.kind === 'audio')];
-    for (const t of ordered) { out.push({ track: t, y, h: ROW_H[t.kind] }); y += ROW_H[t.kind] + (t.kind === 'video' && ordered[out.length]?.kind === 'audio' ? 6 : 0); }
+    for (const t of ordered) { out.push({ track: t, y, h: H(t.kind) }); y += H(t.kind) + (t.kind === 'video' && ordered[out.length]?.kind === 'audio' ? 6 : 0); }
     return out;
-  }, [p.tracks]);
+  }, [p.tracks, size]);
 }
 
 type Drag =
   | { kind: 'move'; clipId: string; startX: number; startY: number; ids: string[]; dupe: boolean }
   | { kind: 'trim'; clipId: string; edge: 'l' | 'r'; startX: number; ripple: boolean }
   | { kind: 'fade'; clipId: string; which: 'in' | 'out' }
+  | { kind: 'slip'; clipId: string; startX: number; ids: string[] }
+  | { kind: 'trans'; clipId: string }
   | { kind: 'marquee'; x0: number; y0: number; x1: number; y1: number }
   | { kind: 'scrub' };
 
@@ -50,6 +55,7 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
   const [snapLine, setSnapLine] = useState<number | null>(null);
   const [hoverT, setHoverT] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; clipId: string } | null>(null);
+  const [hint, setHint] = useState<{ x: number; y: number; text: string } | null>(null);
   const totalH = rows.length ? rows[rows.length - 1].y + rows[rows.length - 1].h + 40 : 200;
   const duration = projectDuration(p);
   const contentW = Math.max(viewW, (duration + 30) * zoom);
@@ -130,6 +136,17 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
       setDrag({ kind: 'fade', clipId, which: fade.dataset.fade as 'in' | 'out' });
       return;
     }
+    if (target.closest('[data-trans]')) {
+      s.beginEdit();
+      setDrag({ kind: 'trans', clipId });
+      return;
+    }
+    if (tool === 'slip' && clip.kind === 'media') {
+      if (!s.selection.includes(clipId)) s.selectClip(clipId, false);
+      s.beginEdit();
+      setDrag({ kind: 'slip', clipId, startX: e.clientX, ids: withLinked(s.project, [clipId]) });
+      return;
+    }
     if (tool === 'blade') {
       const pts = snapping ? snapTime(t, [s.playhead], 8 / zoom).t : t;
       s.splitAt(pts, [clipId]);
@@ -166,6 +183,30 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
       const v = drag.which === 'in' ? t - c.start : clipEnd(c) - t;
       const val = snapFrame(Math.max(0, Math.min(c.duration / 2, v)), fps);
       s.previewEdit((b) => ({ ...b, clips: b.clips.map((x) => (x.id === c.id || (c.linkId && x.linkId === c.linkId) ? { ...x, [drag.which === 'in' ? 'fadeIn' : 'fadeOut']: val } : x)) }));
+      return;
+    }
+    if (drag.kind === 'slip') {
+      // Slip: keep the clip where it is, but change which part of the source it shows
+      const c = base.clips.find((x) => x.id === drag.clipId)!;
+      const m = base.media.find((x) => x.id === c.mediaId);
+      const srcLen = m && m.kind !== 'image' ? m.duration : Infinity;
+      const ids = new Set(drag.ids);
+      let d = -((e.clientX - drag.startX) / zoom) * c.speed;
+      const group = base.clips.filter((x) => ids.has(x.id));
+      const minD = Math.max(...group.map((x) => -x.in));
+      const maxD = Math.min(...group.map((x) => srcLen - x.duration * x.speed - x.in));
+      d = Math.max(minD, Math.min(maxD, Math.round(d * fps) / fps));
+      s.previewEdit((b) => ({ ...b, clips: b.clips.map((x) => (ids.has(x.id) ? { ...x, in: Math.max(0, x.in + d) } : x)) }));
+      setHint({ x: e.clientX, y: e.clientY, text: `Slip ${d >= 0 ? '+' : '−'}${formatTC(Math.abs(d), fps)}  ·  in ${formatTC(c.in + d, fps)}` });
+      return;
+    }
+    if (drag.kind === 'trans') {
+      const c = base.clips.find((x) => x.id === drag.clipId)!;
+      if (!c.transitionIn) return;
+      const max = Math.max(1 / fps, c.duration / 2);
+      const v = snapFrame(Math.max(1 / fps, Math.min(max, t - c.start)), fps);
+      s.previewEdit((b) => ({ ...b, clips: b.clips.map((x) => (x.id === c.id ? { ...x, transitionIn: { ...x.transitionIn!, duration: v } } : x)) }));
+      setHint({ x: e.clientX, y: e.clientY, text: `${c.transitionIn.type} ${v.toFixed(2)}s` });
       return;
     }
     if (drag.kind === 'move') {
@@ -287,6 +328,7 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
     }
     setDrag(null);
     setSnapLine(null);
+    setHint(null);
   };
 
   // ---------- drop from media pool ----------
@@ -335,7 +377,7 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
 
   const fitZoom = () => set({ zoom: Math.max(2, (viewW - 40) / Math.max(10, duration)), scrollX: 0 });
 
-  const cursor = tool === 'blade' ? 'crosshair' : undefined;
+  const cursor = tool === 'blade' ? 'crosshair' : tool === 'slip' ? 'col-resize' : undefined;
 
   return (
     <div className={`timeline ${compact ? 'compact' : ''}`}>
@@ -386,6 +428,7 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
       </div>
       <HScroll contentW={contentW} viewW={viewW} />
       {menu && <ClipMenu {...menu} onClose={() => setMenu(null)} />}
+      {hint && <div className="tl-hint" style={{ left: hint.x + 14, top: hint.y - 30 }}>{hint.text}</div>}
     </div>
   );
 }
@@ -441,7 +484,9 @@ function ClipView({ clip: c, row, zoom, scrollX, viewW, selected, media, wave }:
         {missing && ' (media offline)'}
       </div>
       {c.transitionIn && (
-        <div className="clip-transition" style={{ width: Math.min(w, c.transitionIn.duration * zoom) }} title={`${c.transitionIn.type} ${c.transitionIn.duration.toFixed(2)}s`} />
+        <div className="clip-transition" style={{ width: Math.min(w, c.transitionIn.duration * zoom) }} title={`${c.transitionIn.type} ${c.transitionIn.duration.toFixed(2)}s`}>
+          <div data-trans="1" className="clip-trans-handle" title="Drag to change transition length" />
+        </div>
       )}
       {(c.fadeIn > 0 || selected) && <FadeShape dur={c.fadeIn} zoom={zoom} side="in" />}
       {(c.fadeOut > 0 || selected) && <FadeShape dur={c.fadeOut} zoom={zoom} side="out" />}
@@ -653,12 +698,14 @@ function TimelineToolbar({ onFit }: { onFit: () => void }) {
   const sel = useStore((s) => s.selection);
   const set = useStore((s) => s.set);
   const st = useStore.getState;
+  const trackSize = useStore((s) => s.trackSize);
   return (
     <div className="tl-toolbar">
       <div className="tl-tools">
         <IconButton icon="select" title="Selection mode (A)" active={tool === 'select'} onClick={() => set({ tool: 'select' })} />
         <IconButton icon="trim" title="Ripple trim mode (T)" active={tool === 'trim'} onClick={() => set({ tool: 'trim' })} />
         <IconButton icon="blade" title="Blade mode (B)" active={tool === 'blade'} onClick={() => set({ tool: 'blade' })} />
+        <button className={`tl-text-btn ${tool === 'slip' ? 'active' : ''}`} title="Slip mode (Y): drag a clip to change which part of the source it shows, without moving it" onClick={() => set({ tool: 'slip' })}>Slip</button>
         <span className="tl-sep" />
         <IconButton icon="scissors" title="Split at playhead (Cmd+B)" onClick={() => st().splitAt(st().playhead, sel.length ? sel : undefined)} />
         <IconButton icon="magnet" title="Snapping (N)" active={snapping} onClick={() => set({ snapping: !snapping })} />
@@ -667,6 +714,7 @@ function TimelineToolbar({ onFit }: { onFit: () => void }) {
         <IconButton icon="marker" title="Add marker (M)" onClick={() => st().addMarker(st().playhead)} />
       </div>
       <div className="tl-zoom">
+        <button className="tl-text-btn" title="Track height (small / medium / large)" onClick={() => set({ trackSize: ((st().trackSize + 1) % 3) as 0 | 1 | 2 })}>{['S', 'M', 'L'][trackSize]} tracks</button>
         <IconButton icon="zoomOut" title="Zoom out (Cmd+-)" onClick={() => set({ zoom: Math.max(2, zoom / 1.4) })} />
         <input type="range" min={0} max={100} value={(Math.log(zoom / 2) / Math.log(400)) * 100} onChange={(e) => set({ zoom: 2 * Math.pow(400, +e.target.value / 100) })} />
         <IconButton icon="zoomIn" title="Zoom in (Cmd+=)" onClick={() => set({ zoom: Math.min(800, zoom * 1.4) })} />

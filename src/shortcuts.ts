@@ -12,7 +12,7 @@ export const SHORTCUTS: [string, string][] = [
   ['Home / End', 'Go to start / end'],
   ['I / O', 'Set in / out point'],
   ['Alt+X', 'Clear in / out'],
-  ['A / T / B', 'Selection / ripple trim / blade tool'],
+  ['A / T / B / Y', 'Selection / ripple trim / blade / slip tool'],
   ['⌘B or S', 'Split clips at playhead (selected clips, or all)'],
   ['Delete', 'Delete selected (Shift+Delete = ripple delete)'],
   ['⌘D', 'Duplicate selected'],
@@ -114,6 +114,7 @@ export function installShortcuts(hasNativeMenu: boolean) {
       case 'a': case 'A': s.set({ tool: 'select' }); return done();
       case 't': case 'T': s.set({ tool: 'trim' }); return done();
       case 'b': case 'B': s.set({ tool: 'blade' }); return done();
+      case 'y': case 'Y': s.set({ tool: 'slip' }); return done();
       case 's': case 'S': s.splitAt(s.playhead, sel.length ? sel : undefined); return done();
       case 'n': case 'N': s.set({ snapping: !s.snapping }); return done();
       case 'm': case 'M': s.addMarker(s.playhead); return done();

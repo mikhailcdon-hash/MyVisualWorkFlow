@@ -22,6 +22,7 @@ interface State {
   tool: Tool;
   snapping: boolean;
   rippleDelete: boolean;
+  trackSize: 0 | 1 | 2; // timeline track height: small / medium / large
   playhead: number;
   playing: boolean;
   shuttle: number; // J/K/L playback rate
@@ -122,6 +123,7 @@ export const useStore = create<State>((set, get) => ({
   tool: 'select',
   snapping: true,
   rippleDelete: false,
+  trackSize: 1,
   playhead: 0,
   playing: false,
   shuttle: 1,

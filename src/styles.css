@@ -380,3 +380,8 @@ input[type='color'] { padding: 0; width: 44px; height: 22px; background: none; }
 .win-shape { fill: none; stroke: #fff; stroke-width: 1.5; pointer-events: none; }
 .win-soft { fill: none; stroke: rgba(255,255,255,0.4); stroke-dasharray: 4 4; pointer-events: none; }
 .win-center { fill: rgba(242,184,75,0.85); stroke: #000; cursor: move; }
+
+/* M12: slip / transition length / hints */
+.clip-trans-handle { position: absolute; right: -4px; top: 0; bottom: 0; width: 8px; cursor: ew-resize; pointer-events: auto; z-index: 5; }
+.clip-trans-handle:hover { background: rgba(255, 255, 255, 0.5); }
+.tl-hint { position: fixed; z-index: 100; pointer-events: none; background: rgba(12, 12, 14, 0.92); color: #f2b84b; font: 11px/1.2 ui-monospace, Menlo, monospace; padding: 4px 7px; border-radius: 4px; border: 1px solid #333; white-space: nowrap; }

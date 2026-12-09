@@ -95,6 +95,38 @@ const undoOk = await page.evaluate(() => {
 });
 console.log('undo check (before, afterDelete, afterUndo)', undoOk);
 
+// slip tool (real mouse): drag the second clipA piece right by ~1s -> its source in moves back by 1s
+{
+  const info = await page.evaluate(() => {
+    const s = window.__myvideo.useStore.getState();
+    s.set({ page: 'edit', tool: 'slip', selection: [] });
+    const p = s.project;
+    const v1 = p.tracks.find((t) => t.name === 'V1').id;
+    const c = p.clips.filter((x) => x.trackId === v1 && x.name === 'clipA.mp4').sort((a, b) => a.start - b.start)[1];
+    return { id: c.id, in: c.in, zoom: s.zoom };
+  });
+  await sleep(300);
+  const box = await page.locator(`[data-clip="${info.id}"]`).boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + info.zoom * 0.5, box.y + box.height / 2, { steps: 4 });
+  await page.mouse.move(box.x + box.width / 2 + info.zoom, box.y + box.height / 2, { steps: 4 });
+  await shot('08-slip');
+  await page.mouse.up();
+  const after = await page.evaluate((id) => { const s = window.__myvideo.useStore.getState(); s.set({ tool: 'select' }); const c = s.project.clips.find((x) => x.id === id); const linked = s.project.clips.find((x) => x.linkId && x.linkId === c.linkId && x.id !== id); return [c.in, c.start, linked && linked.in]; }, info.id);
+  console.log('slip in before', info.in, 'after [in,start,linkedIn]', after);
+  // transition length drag: the dissolve on clipB (1s) -> drag its handle +0.5s
+  const tr = await page.evaluate(() => { const p = window.__myvideo.useStore.getState().project; const c = p.clips.find((x) => x.transitionIn && x.transitionIn.type === 'dissolve'); return { id: c.id, d: c.transitionIn.duration }; });
+  const h = await page.locator(`[data-clip="${tr.id}"] [data-trans]`).boundingBox();
+  await page.mouse.move(h.x + h.width / 2, h.y + h.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(h.x + h.width / 2 + info.zoom * 0.5, h.y + h.height / 2, { steps: 5 });
+  await page.mouse.up();
+  const d2 = await page.evaluate((id) => window.__myvideo.useStore.getState().project.clips.find((x) => x.id === id).transitionIn.duration, tr.id);
+  console.log('transition length', tr.d, '->', d2);
+  await page.evaluate(() => { const s = window.__myvideo.useStore.getState(); s.undo(); s.undo(); });
+}
+
 // source viewer + 3-point insert (F9)
 await page.evaluate(() => {
   const s = window.__myvideo.useStore.getState();

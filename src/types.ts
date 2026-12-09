@@ -214,4 +214,4 @@ export interface Project {
 
 export type Page = 'edit' | 'color' | 'audio' | 'deliver';
 
-export type Tool = 'select' | 'blade' | 'trim';
+export type Tool = 'select' | 'blade' | 'trim' | 'slip';
