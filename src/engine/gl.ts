@@ -51,6 +51,8 @@ uniform sampler3D u_lut;
 uniform sampler2D u_curve;
 uniform float u_hasCurve, u_blur, u_sharpen, u_grain, u_seed;
 uniform vec2 u_texel;
+uniform float u_wOn, u_wShape, u_wAngle, u_wSoft, u_wInvert;
+uniform vec4 u_wRect;
 uniform float u_qOn, u_qHue, u_qWidth, u_qSat, u_qLumMin, u_qLumMax, u_qSoft, u_qAdjHue, u_qAdjSat, u_qAdjExp, u_qShow;
 uniform float u_hasLut, u_lutMix, u_lutSize;
 uniform vec4 u_lift, u_gamma, u_gain, u_offset;
@@ -142,6 +144,26 @@ vec3 grade(vec3 c){
   return c;
 }
 
+float windowMask(vec2 uv){
+  vec2 p = uv - u_wRect.xy;
+  float a = radians(u_wAngle);
+  p = mat2(cos(a), -sin(a), sin(a), cos(a)) * p;
+  float soft = max(0.001, u_wSoft * 0.5);
+  float m;
+  if (u_wShape < 0.5) {
+    vec2 q = p / max(vec2(0.001), u_wRect.zw * 0.5);
+    float d = length(q);
+    m = 1.0 - smoothstep(1.0 - soft * 2.0, 1.0 + soft, d);
+  } else if (u_wShape < 1.5) {
+    vec2 q = abs(p) - u_wRect.zw * 0.5;
+    float d = max(q.x, q.y);
+    m = 1.0 - smoothstep(-soft * 0.5, soft * 0.5, d);
+  } else {
+    m = smoothstep(-soft, soft, -p.y);
+  }
+  return u_wInvert > 0.5 ? 1.0 - m : m;
+}
+
 void main(){
   if (v_out.x < u_wipe.x || v_out.y < u_wipe.y || v_out.x > u_wipe.z || v_out.y > u_wipe.w) discard;
   if (u_circle >= 0.0) {
@@ -169,7 +191,8 @@ void main(){
     t.rgb = clamp(t.rgb + u_sharpen * (t.rgb - n.rgb * 0.25), 0.0, t.a);
   }
   vec3 c = t.a > 0.0 ? t.rgb / t.a : vec3(0.0);
-  c = grade(c);
+  if (u_wOn > 0.5) c = mix(c, grade(c), windowMask(v_uv));
+  else c = grade(c);
   if (u_grain > 0.0) {
     float n = fract(sin(dot(v_out * u_res + u_seed, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
     float l = dot(c, W709);
@@ -362,6 +385,15 @@ export class GLRenderer {
     gl.uniform1f(u.u_grain, on ? g.grain ?? 0 : 0);
     gl.uniform1f(u.u_seed, (this.frameNo % 97) * 1.37);
     gl.uniform2f(u.u_texel, 1 / Math.max(1, texW), 1 / Math.max(1, texH));
+    const w = on && g.window?.enabled ? g.window : null;
+    gl.uniform1f(u.u_wOn, w ? 1 : 0);
+    if (w) {
+      gl.uniform1f(u.u_wShape, w.shape === 'circle' ? 0 : w.shape === 'rect' ? 1 : 2);
+      gl.uniform4f(u.u_wRect, w.cx, w.cy, w.w, w.h);
+      gl.uniform1f(u.u_wAngle, w.angle);
+      gl.uniform1f(u.u_wSoft, w.soft);
+      gl.uniform1f(u.u_wInvert, w.invert ? 1 : 0);
+    }
     const q = on && g.qualifier?.enabled ? g.qualifier : null;
     gl.uniform1f(u.u_qOn, q ? 1 : 0);
     if (q) {

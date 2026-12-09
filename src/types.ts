@@ -53,6 +53,19 @@ export interface Qualifier {
   showMask: boolean;
 }
 
+/** Power window: limits the whole grade to a soft-edged shape (follows the clip). */
+export interface PowerWindow {
+  enabled: boolean;
+  shape: 'circle' | 'rect' | 'linear';
+  cx: number; // 0..1 (clip image space)
+  cy: number;
+  w: number; // 0..1.5
+  h: number;
+  angle: number; // degrees
+  soft: number; // 0..1
+  invert: boolean;
+}
+
 export type CurvePoint = [number, number];
 export interface Curves { y: CurvePoint[]; r: CurvePoint[]; g: CurvePoint[]; b: CurvePoint[] }
 
@@ -77,6 +90,7 @@ export interface ColorGrade {
   grain?: number; // 0..1
   curves?: Curves;
   qualifier?: Qualifier;
+  window?: PowerWindow;
   lutId: string | null;
   lutMix: number; // 0..1
   bypass: boolean;

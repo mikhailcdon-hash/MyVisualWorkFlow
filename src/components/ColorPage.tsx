@@ -65,7 +65,7 @@ function ClipStrip({ selectedId }: { selectedId?: string }) {
 
 function GradePanel({ clip: c }: { clip: Clip }) {
   const g = c.color;
-  const [tab, setTab] = useState<'primaries' | 'curves' | 'qualifier' | 'effects'>('primaries');
+  const [tab, setTab] = useState<'primaries' | 'curves' | 'qualifier' | 'window' | 'effects'>('primaries');
   const up = (patch: Partial<ColorGrade>, live?: boolean) => useStore.getState().updateGrade(c.id, patch, live);
   return (
     <div className="grade-panel">
@@ -77,7 +77,7 @@ function GradePanel({ clip: c }: { clip: Clip }) {
       </div>
       <div className="primaries">
         <div className="grade-tabs">
-          {(['primaries', 'curves', 'qualifier', 'effects'] as const).map((t) => (
+          {(['primaries', 'curves', 'qualifier', 'window', 'effects'] as const).map((t) => (
             <button key={t} className={tab === t ? 'active' : ''} onClick={() => setTab(t)}>{t[0].toUpperCase() + t.slice(1)}</button>
           ))}
           <span style={{ flex: 1 }} />
@@ -99,6 +99,7 @@ function GradePanel({ clip: c }: { clip: Clip }) {
         )}
         {tab === 'curves' && <CurvesEditor value={g.curves} onChange={(cv, l) => up({ curves: cv }, l)} />}
         {tab === 'qualifier' && <QualifierPanel clip={c} />}
+        {tab === 'window' && <WindowPanel clip={c} />}
         {tab === 'effects' && (
           <div className="prim-grid">
             <Slider label="Blur" value={g.blur ?? 0} min={0} max={30} step={0.1} def={0} unit=" px" onChange={(v, l) => up({ blur: v }, l)} />
@@ -300,6 +301,35 @@ function QualifierPanel({ clip: c }: { clip: Clip }) {
         <Slider label="→ Hue shift" value={q.adjHue} min={-90} max={90} step={0.5} def={0} unit="°" onChange={(v, l) => set({ adjHue: v }, l)} />
         <Slider label="→ Saturation" value={q.adjSat} min={0} max={2} step={0.01} def={1} format={(v) => `${Math.round(v * 100)}`} onChange={(v, l) => set({ adjSat: v }, l)} />
         <Slider label="→ Exposure" value={q.adjExp} min={-2} max={2} step={0.01} def={0} unit=" EV" onChange={(v, l) => set({ adjExp: v }, l)} />
+      </div>
+    </div>
+  );
+}
+
+const DEFAULT_W = { enabled: true, shape: 'circle' as const, cx: 0.5, cy: 0.5, w: 0.6, h: 0.6, angle: 0, soft: 0.4, invert: false };
+
+function WindowPanel({ clip: c }: { clip: Clip }) {
+  const w = { ...DEFAULT_W, enabled: false, ...c.color.window };
+  const set = (patch: Partial<typeof w>, live?: boolean) => useStore.getState().updateGrade(c.id, { window: { ...w, ...patch } as any }, live);
+  return (
+    <div className="qual">
+      <div className="qual-top">
+        <label className="toggle-row"><span>Enable window</span><input type="checkbox" checked={w.enabled} onChange={(e) => set({ enabled: e.target.checked })} /></label>
+        <label className="toggle-row"><span>Invert (grade outside)</span><input type="checkbox" checked={w.invert} onChange={(e) => set({ invert: e.target.checked, enabled: true })} /></label>
+        <div className="btn-row">
+          {(['circle', 'rect', 'linear'] as const).map((sh) => (
+            <button key={sh} className={`small-btn ${w.shape === sh && w.enabled ? 'active' : ''}`} onClick={() => set({ shape: sh, enabled: true })}>{sh === 'rect' ? 'Rectangle' : sh === 'linear' ? 'Gradient' : 'Circle'}</button>
+          ))}
+        </div>
+      </div>
+      <div className="dim small">The whole grade on this clip (wheels, primaries, curves, LUT…) only applies inside the window. Tip: grade a face brighter with a soft circle, or darken the sky with a gradient.</div>
+      <div className="prim-grid">
+        <Slider label="Center X" value={w.cx} min={-0.5} max={1.5} step={0.005} def={0.5} onChange={(v, l) => set({ cx: v }, l)} />
+        <Slider label="Center Y" value={w.cy} min={-0.5} max={1.5} step={0.005} def={0.5} onChange={(v, l) => set({ cy: v }, l)} />
+        <Slider label="Width" value={w.w} min={0.02} max={2} step={0.005} def={0.6} onChange={(v, l) => set({ w: v }, l)} />
+        <Slider label="Height" value={w.h} min={0.02} max={2} step={0.005} def={0.6} onChange={(v, l) => set({ h: v }, l)} />
+        <Slider label="Rotation" value={w.angle} min={-180} max={180} step={0.5} def={0} unit="°" onChange={(v, l) => set({ angle: v }, l)} />
+        <Slider label="Softness" value={w.soft} min={0} max={1} step={0.01} def={0.4} onChange={(v, l) => set({ soft: v }, l)} />
       </div>
     </div>
   );

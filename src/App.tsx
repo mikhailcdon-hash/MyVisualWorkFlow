@@ -24,6 +24,9 @@ if (!getEngine()) {
 
 export default function App() {
   const page = useStore((s) => s.page);
+  const projName = useStore((s) => s.project.name);
+  const dirty = useStore((s) => s.dirty);
+  useEffect(() => { document.title = `${projName}${dirty ? ' •' : ''} – MyVideo`; }, [projName, dirty]);
   const showShortcuts = useStore((s) => s.showShortcuts);
   const [dropping, setDropping] = useState(false);
 

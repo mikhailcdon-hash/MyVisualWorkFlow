@@ -371,6 +371,7 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
             {rows.map((r) => (
               <div key={r.track.id} className={`tl-lane ${r.track.kind} ${r.track.locked ? 'locked' : ''} ${r.track.muted ? 'muted' : ''}`} style={{ top: r.y, height: r.h }} />
             ))}
+            {p.clips.length === 0 && <div className="tl-empty">Drag clips here from the Media Pool (or double-click a clip to open it in the Source viewer and press F9)</div>}
             <ClipsLayer rows={rows} p={p} zoom={zoom} scrollX={scrollX} viewW={viewW} selection={selection} waveforms={waveforms} />
             {p.markers.map((m) => (
               <div key={m.id} className="tl-marker-line" style={{ left: m.time * zoom - scrollX, background: m.color }} />
