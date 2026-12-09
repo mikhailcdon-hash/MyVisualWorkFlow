@@ -5,6 +5,7 @@ import { useStore } from '../store';
 import { getEngine } from '../engine/preview';
 import { formatTC, projectDuration } from '../model';
 import { Icon, IconButton } from './ui';
+import SourceViewer from './SourceViewer';
 
 export function stepFrames(n: number) {
   const s = useStore.getState();
@@ -26,7 +27,7 @@ export function jumpEdit(dir: 1 | -1) {
   if (target != null) useStore.setState({ playhead: target, playing: false });
 }
 
-export default function Viewer({ showTransport = true, title }: { showTransport?: boolean; title?: string }) {
+export default function Viewer({ showTransport = true, title, allowSource = false }: { showTransport?: boolean; title?: string; allowSource?: boolean }) {
   const host = useRef<HTMLDivElement>(null);
   const box = useRef<HTMLDivElement>(null);
   const p = useStore((s) => s.project);
@@ -35,20 +36,22 @@ export default function Viewer({ showTransport = true, title }: { showTransport?
   const previewScale = useStore((s) => s.previewScale);
   const [guides, setGuides] = useState(false);
   const [size, setSize] = useState({ w: 640, h: 360 });
+  const mode = useStore((s) => (allowSource ? s.viewerMode : 'timeline'));
+  const srcMedia = useStore((s) => s.project.media.find((m) => m.id === s.sourceMediaId));
 
   useLayoutEffect(() => {
     const engine = getEngine();
     if (!engine || !host.current) return;
     host.current.appendChild(engine.canvas);
     engine.requestDraw();
-  }, []);
+  }, [mode]);
 
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
     const fit = () => {
-      const aw = el.clientWidth - 16, ah = el.clientHeight - 16;
-      const ar = p.width / p.height;
+      const aw = el.clientWidth - 16, ah = el.clientHeight - 16 - (mode === 'source' ? 92 : 0);
+      const ar = mode === 'source' && srcMedia?.width ? srcMedia.width / srcMedia.height : p.width / p.height;
       let w = aw, h = aw / ar;
       if (h > ah) { h = ah; w = ah * ar; }
       setSize({ w: Math.max(10, Math.floor(w)), h: Math.max(10, Math.floor(h)) });
@@ -57,13 +60,19 @@ export default function Viewer({ showTransport = true, title }: { showTransport?
     ro.observe(el);
     fit();
     return () => ro.disconnect();
-  }, [p.width, p.height]);
+  }, [p.width, p.height, mode, srcMedia?.width, srcMedia?.height]);
 
   return (
     <div className="viewer">
       <div className="viewer-head">
-        <span className="viewer-title">{title ?? p.name}</span>
-        <span className="viewer-info">{p.width}×{p.height} · {p.fps} fps</span>
+        {allowSource && (
+          <div className="viewer-mode">
+            <button className={mode === 'source' ? 'active' : ''} onClick={() => useStore.setState({ viewerMode: 'source', playing: false })} title="Source viewer: preview and mark media before editing it in">Source</button>
+            <button className={mode === 'timeline' ? 'active' : ''} onClick={() => useStore.setState({ viewerMode: 'timeline' })} title="Timeline viewer">Timeline</button>
+          </div>
+        )}
+        <span className="viewer-title">{mode === 'source' ? srcMedia?.name ?? 'Source' : title ?? p.name}</span>
+        <span className="viewer-info">{mode === 'source' ? (srcMedia?.width ? `${srcMedia.width}×${srcMedia.height}` : '') : `${p.width}×${p.height} · ${p.fps} fps`}</span>
         <div className="viewer-opts">
           <select value={previewScale} onChange={(e) => useStore.setState({ previewScale: +e.target.value })} title="Preview quality">
             <option value={1}>Full res</option>
@@ -74,11 +83,15 @@ export default function Viewer({ showTransport = true, title }: { showTransport?
         </div>
       </div>
       <div className="viewer-box" ref={box}>
-        <div className="viewer-canvas" ref={host} style={{ width: size.w, height: size.h }}>
-          {guides && <div className="safe-guides"><div className="safe-action" /><div className="safe-title" /><div className="thirds" /></div>}
-        </div>
+        {mode === 'source' ? (
+          <SourceViewer width={size.w} height={size.h} />
+        ) : (
+          <div className="viewer-canvas" ref={host} style={{ width: size.w, height: size.h }}>
+            {guides && <div className="safe-guides"><div className="safe-action" /><div className="safe-title" /><div className="thirds" /></div>}
+          </div>
+        )}
       </div>
-      {showTransport && <Transport playing={playing} loop={loop} />}
+      {showTransport && mode === 'timeline' && <Transport playing={playing} loop={loop} />}
     </div>
   );
 }

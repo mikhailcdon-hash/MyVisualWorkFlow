@@ -96,7 +96,7 @@ function EditPage() {
     <div className="page edit-page">
       <div className="edit-top">
         <LeftPanel />
-        <Viewer />
+        <Viewer allowSource />
         <Inspector />
       </div>
       <div className="edit-timeline"><Timeline /></div>

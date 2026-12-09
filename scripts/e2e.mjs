@@ -80,6 +80,34 @@ const undoOk = await page.evaluate(() => {
 });
 console.log('undo check (before, afterDelete, afterUndo)', undoOk);
 
+// source viewer + 3-point insert (F9)
+await page.evaluate(() => {
+  const s = window.__myvideo.useStore.getState();
+  s.set({ page: 'edit', selection: [] });
+  s.openInSource(s.project.media.find((m) => m.name === 'clipB.mp4').id);
+  window.__myvideo.useStore.setState({ sourceIn: 1, sourceOut: 3, playhead: 2 });
+});
+await sleep(1000);
+await shot('04-source');
+const before = await page.evaluate(() => window.__myvideo.useStore.getState().project.clips.length);
+await page.keyboard.press('F9');
+await sleep(300);
+const ins = await page.evaluate(() => {
+  const p = window.__myvideo.useStore.getState().project;
+  const v1 = p.tracks.find((t) => t.name === 'V1').id;
+  return p.clips.filter((c) => c.trackId === v1).sort((a, b) => a.start - b.start).map((c) => `${c.name}@${c.start.toFixed(2)}+${c.duration.toFixed(2)} in${c.in.toFixed(2)}`);
+});
+console.log('after F9 insert (clips', before, '->', ins.length, '):', ins.join(' | '));
+// keyframe: fade the title's opacity and zoom
+await page.evaluate(() => {
+  const s = window.__myvideo.useStore.getState();
+  const t = s.project.clips.find((c) => c.kind === 'title');
+  s.updateClip(t.id, { keyframes: { scale: [{ t: 0, v: 0.5, ease: 'linear' }, { t: 3, v: 1.5, ease: 'linear' }] } });
+  s.set({ viewerMode: 'timeline', playhead: 3.5, selection: [t.id] });
+});
+await sleep(800);
+await shot('05-keyframes');
+
 // export
 const outFile = path.join(outDir, 'export.mp4');
 const t0 = Date.now();

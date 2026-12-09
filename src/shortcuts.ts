@@ -2,6 +2,7 @@
 import { useStore } from './store';
 import { jumpEdit, stepFrames } from './components/Viewer';
 import { projectDuration } from './model';
+import { sourceCtl, sourceEdit } from './components/SourceViewer';
 
 export const SHORTCUTS: [string, string][] = [
   ['Space', 'Play / pause'],
@@ -26,6 +27,9 @@ export const SHORTCUTS: [string, string][] = [
   ['⌘Z / ⇧⌘Z', 'Undo / redo'],
   ['Shift+4/5/6/8', 'Edit / Color / Audio / Deliver page'],
   ['⌘S / ⌘O / ⌘I / ⌘E', 'Save / open / import / export'],
+  ['F9 / F10', 'Insert / overwrite the Source clip at the playhead'],
+  ['F12 / Shift+F12', 'Place Source clip on top / append to end'],
+  ['Q', 'Toggle Source / Timeline viewer'],
   ['Alt+drag clip', 'Duplicate while dragging'],
   ['Alt+drag slider', 'Fine adjustment'],
   ['?', 'Show this list'],
@@ -51,6 +55,23 @@ export function installShortcuts(hasNativeMenu: boolean) {
     if (mod && !hasNativeMenu) {
       if (k.toLowerCase() === 'z' && !e.shiftKey) { s.undo(); return done(); }
       if ((k.toLowerCase() === 'z' && e.shiftKey) || k.toLowerCase() === 'y') { s.redo(); return done(); }
+    }
+    // 3-point editing from the source viewer
+    if (k === 'F9') { sourceEdit('insert'); return done(); }
+    if (k === 'F10') { sourceEdit('overwrite'); return done(); }
+    if (k === 'F12') { sourceEdit(e.shiftKey ? 'append' : 'top'); return done(); }
+    // When the Source viewer is showing, transport keys drive it instead of the timeline
+    if (s.viewerMode === 'source' && s.page === 'edit' && sourceCtl.el && !mod) {
+      const el = sourceCtl.el, f = 1 / sourceCtl.fps;
+      switch (k) {
+        case ' ': case 'k': case 'K': if (k === ' ' && el.paused) el.play(); else el.pause(); el.playbackRate = 1; return done();
+        case 'l': case 'L': el.playbackRate = !el.paused && el.playbackRate > 0 ? Math.min(8, el.playbackRate * 2) : 1; el.play(); return done();
+        case 'j': case 'J': el.pause(); el.currentTime = Math.max(0, el.currentTime - 1); return done();
+        case 'ArrowLeft': el.pause(); el.currentTime = Math.max(0, el.currentTime - (e.shiftKey ? 1 : f)); return done();
+        case 'ArrowRight': el.pause(); el.currentTime = el.currentTime + (e.shiftKey ? 1 : f); return done();
+        case 'i': case 'I': s.set({ sourceIn: Math.round(el.currentTime * sourceCtl.fps) / sourceCtl.fps }); return done();
+        case 'o': case 'O': s.set({ sourceOut: Math.round(el.currentTime * sourceCtl.fps) / sourceCtl.fps }); return done();
+      }
     }
     if (mod) {
       switch (k.toLowerCase()) {
@@ -101,6 +122,7 @@ export function installShortcuts(hasNativeMenu: boolean) {
       case 'Delete': case 'Backspace': if (sel.length) s.deleteClips(sel, e.shiftKey || s.rippleDelete); return done();
       case 'Escape': s.set({ selection: [], showShortcuts: false }); return done();
       case '?': s.set({ showShortcuts: !s.showShortcuts }); return done();
+      case 'q': case 'Q': s.set({ viewerMode: s.viewerMode === 'source' ? 'timeline' : 'source', playing: false }); return done();
     }
     if (e.altKey && (k === 'x' || k === 'X' || e.code === 'KeyX')) { s.set({ inPoint: null, outPoint: null }); return done(); }
   };

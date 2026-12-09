@@ -48,7 +48,7 @@ function MediaPool() {
         <div className="empty-hint" onClick={importViaDialog}>
           <Icon name="folder" size={36} />
           <p>Drop video, audio or images here<br />or click to import.</p>
-          <p className="dim">Then drag clips onto the timeline (or double-click them).</p>
+          <p className="dim">Then drag clips onto the timeline, or double-click one to open it in the Source viewer.</p>
         </div>
       ) : (
         <div className={`pool-items ${view}`}>
@@ -73,7 +73,7 @@ function MediaCard({ m, fps, selected, onSelect }: { m: MediaItem; fps: number; 
         e.dataTransfer.effectAllowed = 'copy';
       }}
       onClick={(e) => onSelect(m.id, e)}
-      onDoubleClick={() => ready && useStore.getState().addMediaToTimeline(m.id)}
+      onDoubleClick={() => ready && useStore.getState().openInSource(m.id)}
       title={`${m.path}\n${m.width ? `${m.width}×${m.height} ` : ''}${m.videoCodec || ''} ${m.audioCodec || ''}${m.fps ? ` ${m.fps.toFixed(2)}fps` : ''}`}
     >
       <div className="media-thumb">

@@ -37,6 +37,10 @@ interface State {
   toasts: Toast[];
   showShortcuts: boolean;
   scopes: 'waveform' | 'parade' | 'vectorscope' | 'histogram';
+  viewerMode: 'source' | 'timeline';
+  sourceMediaId: string | null;
+  sourceIn: number | null;
+  sourceOut: number | null;
 
   // generic
   set: (p: Partial<State>) => void;
@@ -66,7 +70,8 @@ interface State {
   // timeline
   setPlayhead: (t: number) => void;
   togglePlay: () => void;
-  addMediaToTimeline: (mediaId: string, opts?: { trackId?: string; time?: number; insert?: boolean }) => void;
+  addMediaToTimeline: (mediaId: string, opts?: { trackId?: string; time?: number; insert?: boolean; srcIn?: number; srcOut?: number; onTop?: boolean }) => void;
+  openInSource: (mediaId: string) => void;
   addTitle: (time?: number, trackId?: string, data?: Partial<TitleData>) => void;
   addSolid: (color: string, time?: number) => void;
   addAdjustment: (time?: number) => void;
@@ -132,6 +137,10 @@ export const useStore = create<State>((set, get) => ({
   toasts: [],
   showShortcuts: false,
   scopes: 'parade',
+  viewerMode: 'timeline',
+  sourceMediaId: null,
+  sourceIn: null,
+  sourceOut: null,
 
   set: (p) => set(p as State),
   toast: (text, kind = 'info') => {
@@ -258,14 +267,27 @@ export const useStore = create<State>((set, get) => ({
     if (!m || m.status === 'loading' || m.status === 'error') return;
     const fps = p.fps;
     const isVisual = m.kind !== 'audio';
-    let vTrack = p.tracks.find((t) => t.id === opts.trackId && t.kind === 'video') || [...p.tracks].reverse().find((t) => t.kind === 'video');
-    let aTrack = p.tracks.find((t) => t.id === opts.trackId && t.kind === 'audio') || p.tracks.find((t) => t.kind === 'audio');
     const start = snapFrame(opts.time ?? projectDuration(p), fps);
-    const dur = snapFrame(m.duration, fps) || 5;
+    const srcIn = Math.max(0, opts.srcIn ?? 0);
+    const srcOut = opts.srcOut ?? (m.kind === 'image' ? srcIn + 5 : m.duration);
+    const dur = snapFrame(Math.max(1 / fps, srcOut - srcIn), fps) || 5;
+    const freeOn = (tid: string) => !p.clips.some((c) => c.trackId === tid && c.start < start + dur - 1e-6 && clipEnd(c) > start + 1e-6);
+    let vTrack = p.tracks.find((t) => t.id === opts.trackId && t.kind === 'video') || [...p.tracks].reverse().find((t) => t.kind === 'video' && !t.locked);
+    let aTrack = p.tracks.find((t) => t.id === opts.trackId && t.kind === 'audio') || p.tracks.find((t) => t.kind === 'audio' && !t.locked);
+    let extraTrack: Track | null = null;
+    if (opts.onTop && isVisual) {
+      // "Place on top": the lowest video track above which the range is free, or a new track
+      const vts = p.tracks.filter((t) => t.kind === 'video');
+      const free = [...vts].reverse().find((t) => !t.locked && freeOn(t.id) && t.id !== vts[vts.length - 1].id);
+      if (free) vTrack = free;
+      else { extraTrack = newTrack('video', vts.length + 1); vTrack = extraTrack; }
+    }
     const linkId = isVisual && m.hasAudio ? uid() : undefined;
     const newClips: Clip[] = [];
-    if (isVisual && vTrack) newClips.push(baseClip({ trackId: vTrack.id, kind: 'media', mediaId, name: m.name, start, duration: dur, linkId }));
-    if ((m.kind === 'audio' || m.hasAudio) && aTrack) newClips.push(baseClip({ trackId: aTrack.id, kind: 'media', mediaId, name: m.name, start, duration: dur, linkId }));
+    const inP = m.kind === 'image' ? 0 : srcIn;
+    if (isVisual && vTrack) newClips.push(baseClip({ trackId: vTrack.id, kind: 'media', mediaId, name: m.name, start, in: inP, duration: dur, linkId }));
+    if ((m.kind === 'audio' || m.hasAudio) && aTrack && !(opts.onTop && isVisual)) newClips.push(baseClip({ trackId: aTrack.id, kind: 'media', mediaId, name: m.name, start, in: inP, duration: dur, linkId }));
+    if (newClips.length === 1) newClips[0].linkId = undefined;
     if (!newClips.length) return;
     s.commit((proj) => {
       let clips = proj.clips;
@@ -279,10 +301,11 @@ export const useStore = create<State>((set, get) => ({
       } else {
         for (const nc of newClips) clips = clearRange(clips, nc.trackId, nc.start, nc.start + nc.duration, new Set());
       }
-      return { ...proj, clips: [...clips, ...newClips] };
+      return { ...proj, tracks: extraTrack ? [extraTrack, ...proj.tracks] : proj.tracks, clips: [...clips, ...newClips] };
     });
     set({ selection: newClips.map((c) => c.id) });
   },
+  openInSource: (mediaId) => set({ sourceMediaId: mediaId, sourceIn: null, sourceOut: null, viewerMode: 'source', playing: false }),
   addTitle: (time, trackId, data) => {
     const p = get().project;
     const t = snapFrame(time ?? get().playhead, p.fps);

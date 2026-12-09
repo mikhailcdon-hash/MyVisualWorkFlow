@@ -45,8 +45,10 @@ The app has four pages, switched with the tabs at the bottom (or Shift+4 / 5 / 6
 1. Drag files from Finder onto the window (or click **Import**). Video, audio and images are supported.
    Formats a browser engine can't play directly (ProRes, DNxHD, etc.) get an *optimized playback copy*
    automatically; export always uses your original files at full quality.
-2. Drag clips from the Media Pool onto the timeline (or double-click them). Video with sound
-   creates a linked video + audio pair.
+2. Drag clips from the Media Pool onto the timeline. Video with sound creates a linked
+   video + audio pair. Or double-click a clip to open it in the **Source** viewer, mark In (I) and
+   Out (O), and press **F9** (insert) / **F10** (overwrite) to put just that part at the playhead.
+   **Q** flips the viewer between Source and Timeline.
 3. Edit: drag clips to move them (they snap to edges and the playhead), drag clip edges to trim,
    press **B** for the blade tool or **⌘B / S** to split at the playhead, **Delete** to remove
    (**Shift+Delete** closes the gap). **T** switches to ripple trim. Alt-drag a clip to duplicate it.
@@ -119,11 +121,13 @@ scripts/e2e.mjs  automated end-to-end test that drives the real app
 - [x] Color page: Lift/Gamma/Gain/Offset wheels with master, primaries, LUT import + 8 built-in looks, bypass, copy/paste grade, apply to all
 - [x] Scopes: RGB parade, luma waveform, vectorscope, histogram
 - [x] Audio page: mixer with faders, pan, mute/solo, live meters, master bus; clip volume/pan/fades
+- [x] Keyframe animation for position, zoom, rotation, opacity and volume (◆ buttons in the Inspector)
+- [x] Source viewer with in/out marks and 3-point editing: Insert (F9), Overwrite (F10), Place on Top (F12), Append (Shift+F12)
 - [x] Deliver page: presets, H.264/H.265/ProRes/VP9 and Apple hardware encoding, resolution, in/out range rendering, progress + cancel
 
 **Next**
-- [ ] Keyframes for transform, opacity, volume and grade (with curve editor)
-- [ ] Source viewer with in/out marking and 3-point editing (insert / overwrite / replace)
+- [ ] Keyframes for color grades, plus a curve/graph editor for keyframes
+- [ ] Replace / fit-to-fill edits, ripple overwrite, slip & slide tools
 - [ ] Node-based color graph with qualifiers (HSL keying), power windows and tracking
 - [ ] Curves (custom, hue vs hue/sat/lum) and color match
 - [ ] Audio effects (EQ, compressor, noise reduction), audio keyframes, loudness meter (LUFS)
