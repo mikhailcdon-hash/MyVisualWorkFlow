@@ -1,0 +1,97 @@
+// End-to-end smoke test: launches the real Electron app, imports media,
+// builds a small edit, grades it, plays it and exports it.
+// Usage: npm run build && node scripts/e2e.mjs <media-dir> [out-dir]
+import { _electron as electron } from 'playwright-core';
+import path from 'path';
+import fs from 'fs';
+
+const mediaDir = path.resolve(process.argv[2] || 'test-media');
+const outDir = path.resolve(process.argv[3] || 'test-output');
+fs.mkdirSync(outDir, { recursive: true });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const app = await electron.launch({ args: ['--no-sandbox', '.'], cwd: process.cwd(), env: { ...process.env, MYVIDEO_TEST: '1' } });
+const page = await app.firstWindow();
+const errors = [];
+page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
+page.on('pageerror', (e) => errors.push(String(e)));
+await page.setViewportSize?.({ width: 1600, height: 980 });
+await page.waitForFunction(() => !!window.__myvideo);
+const shot = (n) => page.screenshot({ path: path.join(outDir, n + '.png') });
+
+await sleep(1500); // let autosave-restore finish, then start clean
+await page.evaluate(() => window.__myvideo.useStore.getState().newProject());
+const files = fs.readdirSync(mediaDir).map((f) => path.join(mediaDir, f));
+await page.evaluate((fs_) => window.__myvideo.useStore.getState().importPaths(fs_), files);
+await page.waitForFunction(() => window.__myvideo.useStore.getState().project.media.every((m) => m.status === 'ready' || m.status === 'error'), null, { timeout: 120000 });
+const media = await page.evaluate(() => window.__myvideo.useStore.getState().project.media.map((m) => ({ name: m.name, kind: m.kind, status: m.status, proxy: !!m.proxyPath, error: m.error })));
+console.log('media', JSON.stringify(media));
+
+// Build an edit: A, B, C on V1 (with linked audio), title on V2, music on A2
+await page.evaluate(() => {
+  const s = window.__myvideo.useStore.getState();
+  const byName = (n) => s.project.media.find((m) => m.name === n).id;
+  s.addMediaToTimeline(byName('clipA.mp4'));
+  s.addMediaToTimeline(byName('clipB.mp4'));
+  s.addMediaToTimeline(byName('clipC.mov'));
+  s.addMediaToTimeline(byName('photo.png'));
+  const st = window.__myvideo.useStore.getState();
+  const a2 = st.project.tracks.filter((t) => t.kind === 'audio')[1];
+  st.addMediaToTimeline(byName('music.wav'), { trackId: a2.id, time: 0 });
+  st.addTitle(1, undefined, { text: 'MyVideo Test', animation: 'pop' });
+  const p = window.__myvideo.useStore.getState().project;
+  const vclips = p.clips.filter((c) => p.tracks.find((t) => t.id === c.trackId).name === 'V1').sort((a, b) => a.start - b.start);
+  st.setTransition(vclips[1].id, { type: 'dissolve', duration: 1 });
+  st.setTransition(vclips[2].id, { type: 'wipeLeft', duration: 1 });
+  st.updateGrade(vclips[0].id, { saturation: 1.6, lift: [0, 0, 0.05, 0], lutId: 'builtin:teal-orange' });
+  st.splitAt(3, [vclips[0].id]);
+  st.set({ playhead: 2, zoom: 40 });
+});
+await sleep(1500);
+await shot('01-edit');
+const summary = await page.evaluate(() => {
+  const p = window.__myvideo.useStore.getState().project;
+  return p.clips.map((c) => `${p.tracks.find((t) => t.id === c.trackId).name} ${c.kind} ${c.name} @${c.start.toFixed(2)} +${c.duration.toFixed(2)}`);
+});
+console.log(summary.join('\n'));
+
+// playback
+await page.evaluate(() => window.__myvideo.useStore.setState({ playhead: 7.2, playing: true }));
+await sleep(1200);
+await shot('02-playing-transition');
+await page.evaluate(() => window.__myvideo.useStore.setState({ playing: false }));
+const ph = await page.evaluate(() => window.__myvideo.useStore.getState().playhead);
+console.log('playhead after play', ph.toFixed(2));
+
+for (const pg of ['color', 'audio', 'deliver']) {
+  await page.evaluate((x) => window.__myvideo.useStore.setState({ page: x, playhead: 1.5 }), pg);
+  await sleep(800);
+  await shot('03-' + pg);
+}
+
+// undo/redo sanity
+const undoOk = await page.evaluate(() => {
+  const s = window.__myvideo.useStore.getState();
+  const n = s.project.clips.length;
+  s.deleteClips([s.project.clips[0].id]);
+  const after = window.__myvideo.useStore.getState().project.clips.length;
+  window.__myvideo.useStore.getState().undo();
+  return [n, after, window.__myvideo.useStore.getState().project.clips.length];
+});
+console.log('undo check (before, afterDelete, afterUndo)', undoOk);
+
+// export
+const outFile = path.join(outDir, 'export.mp4');
+const t0 = Date.now();
+const res = await page.evaluate(async (o) => {
+  const s = window.__myvideo.useStore.getState();
+  const p = s.project;
+  const dur = p.clips.reduce((m, c) => Math.max(m, c.start + c.duration), 0);
+  try {
+    await window.__myvideo.exportProject(p, { outPath: o, height: 540, codec: 'h264', quality: 'medium', rangeStart: 0, rangeEnd: dur }, () => {}, { cancelled: false });
+    return 'ok';
+  } catch (e) { return 'ERR ' + e.message; }
+}, outFile);
+console.log('export', res, ((Date.now() - t0) / 1000).toFixed(1) + 's');
+console.log('console errors:', errors.length ? errors.slice(0, 10).join('\n') : 'none');
+await app.close();

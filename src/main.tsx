@@ -4,3 +4,10 @@ import App from './App';
 import './styles.css';
 
 createRoot(document.getElementById('root')!).render(<App />);
+
+// Handy for debugging from DevTools and for the automated UI test (scripts/e2e.mjs)
+import { useStore } from './store';
+import { exportProject } from './engine/exporter';
+import { GLRenderer } from './engine/gl';
+import { defaultGrade, defaultTransform } from './model';
+(window as any).__myvideo = { useStore, exportProject, GLRenderer, defaultGrade, defaultTransform };

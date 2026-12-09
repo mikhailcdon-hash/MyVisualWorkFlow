@@ -1,0 +1,81 @@
+import { describe, it, expect } from 'vitest';
+import { baseClip, clearRange, clipEnd, formatTC, rippleShift, snapTime, splitClip, sourceTime } from '../src/model';
+import { evaluateVisual, evaluateAudio } from '../src/engine/evaluate';
+import { newProject } from '../src/model';
+import { parseCube } from '../src/engine/lut';
+
+const clip = (start: number, duration: number, extra = {}) => baseClip({ trackId: 't1', kind: 'media', name: 'c', start, duration, ...extra });
+
+describe('timeline model', () => {
+  it('splits a clip into two continuous halves', () => {
+    const c = clip(2, 6, { in: 1 });
+    const [l, r] = splitClip(c, 5)!;
+    expect(l.duration).toBeCloseTo(3);
+    expect(r.start).toBeCloseTo(5);
+    expect(r.in).toBeCloseTo(4);
+    expect(clipEnd(r)).toBeCloseTo(8);
+    expect(splitClip(c, 2)).toBeNull();
+  });
+
+  it('split respects clip speed', () => {
+    const c = clip(0, 4, { in: 0, speed: 2 });
+    const [, r] = splitClip(c, 1)!;
+    expect(r.in).toBeCloseTo(2);
+  });
+
+  it('overwrite clears a range: trims, splits and removes', () => {
+    const a = clip(0, 4), b = clip(5, 2), c = clip(8, 4);
+    const out = clearRange([a, b, c], 't1', 3, 9, new Set());
+    expect(out.length).toBe(2);
+    expect(out[0].duration).toBeCloseTo(3);
+    expect(out[1].start).toBeCloseTo(9);
+    expect(out[1].in).toBeCloseTo(1);
+    const mid = clearRange([clip(0, 10)], 't1', 4, 6, new Set());
+    expect(mid.map((x) => [x.start, x.duration])).toEqual([[0, 4], [6, 4]]);
+  });
+
+  it('ripple shifts only later clips on given tracks', () => {
+    const out = rippleShift([clip(0, 2), clip(5, 2), clip(5, 2, { trackId: 't2' })], new Set(['t1']), 4, 3);
+    expect(out.map((c) => c.start)).toEqual([0, 2, 5]);
+  });
+
+  it('snaps to nearest point within tolerance', () => {
+    expect(snapTime(4.96, [0, 5, 10], 0.1)).toEqual({ t: 5, snapped: true });
+    expect(snapTime(4.5, [0, 5, 10], 0.1).snapped).toBe(false);
+  });
+
+  it('formats timecode', () => {
+    expect(formatTC(61.5, 30)).toBe('00:01:01:15');
+    expect(formatTC(3600, 25)).toBe('01:00:00:00');
+  });
+
+  it('maps timeline time to source time', () => {
+    expect(sourceTime(clip(10, 5, { in: 2, speed: 0.5 }), 12)).toBeCloseTo(3);
+  });
+});
+
+describe('evaluate', () => {
+  it('stacks layers bottom-up and handles a dissolve', () => {
+    const p = newProject();
+    const [v2, v1, a1] = p.tracks;
+    const A = baseClip({ trackId: v1.id, kind: 'solid', name: 'A', start: 0, duration: 5, solidColor: '#ff0000' });
+    const B = baseClip({ trackId: v1.id, kind: 'solid', name: 'B', start: 5, duration: 5, solidColor: '#00ff00', transitionIn: { type: 'dissolve', duration: 2 } });
+    const T = baseClip({ trackId: v2.id, kind: 'title', name: 'T', start: 0, duration: 10 });
+    const S = baseClip({ trackId: a1.id, kind: 'media', name: 'S', start: 0, duration: 10, fadeIn: 2 });
+    p.clips = [A, B, T, S];
+    const at6 = evaluateVisual(p, 6);
+    expect(at6.map((i) => i.clip.name)).toEqual(['A', 'B', 'T']);
+    expect(at6[1].opacity).toBeCloseTo(0.5);
+    expect(evaluateVisual(p, 8).map((i) => i.clip.name)).toEqual(['B', 'T']);
+    expect(evaluateAudio(p, 1)[0].gain).toBeCloseTo(0.5);
+  });
+});
+
+describe('LUT parser', () => {
+  it('parses a 2x2x2 identity cube', () => {
+    const txt = ['TITLE "id"', 'LUT_3D_SIZE 2', '0 0 0', '1 0 0', '0 1 0', '1 1 0', '0 0 1', '1 0 1', '0 1 1', '1 1 1'].join('\n');
+    const l = parseCube(txt);
+    expect(l.size).toBe(2);
+    expect([...l.data.slice(4, 8)]).toEqual([1, 0, 0, 1]);
+  });
+});

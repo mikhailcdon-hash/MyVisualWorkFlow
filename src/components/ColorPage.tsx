@@ -17,12 +17,12 @@ export default function ColorPage() {
   const sel = useStore((s) => s.selection);
   const p = useStore((s) => s.project);
   const vTracks = new Set(p.tracks.filter((t) => t.kind === 'video').map((t) => t.id));
-  const clip = p.clips.find((c) => sel.includes(c.id) && vTracks.has(c.trackId));
+  const clip = p.clips.find((c) => sel.includes(c.id) && vTracks.has(c.trackId) && c.kind !== 'title');
   // Auto-select the clip under the playhead when nothing is selected
   useEffect(() => {
     if (clip) return;
     const s = useStore.getState();
-    const under = s.project.clips.filter((c) => vTracks.has(c.trackId) && c.start <= s.playhead && c.start + c.duration > s.playhead);
+    const under = s.project.clips.filter((c) => vTracks.has(c.trackId) && c.kind !== 'title' && c.start <= s.playhead && c.start + c.duration > s.playhead);
     if (under.length) s.set({ selection: [under[0].id] });
   }, [clip?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   return (

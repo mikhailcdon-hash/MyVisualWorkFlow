@@ -4,3 +4,4 @@ release/
 *.log
 .DS_Store
 test-output/
+scripts/dbg.mjs

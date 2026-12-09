@@ -236,21 +236,21 @@ input[type='color'] { padding: 0; width: 44px; height: 22px; background: none; }
 
 /* color page */
 .color-page { background: var(--line); gap: 1px; }
-.color-top { flex: 1 1 45%; min-height: 200px; display: grid; grid-template-columns: 1fr 520px; gap: 1px; background: var(--line); }
+.color-top { flex: 1 1 50%; min-height: 220px; display: grid; grid-template-columns: 1fr 460px; gap: 1px; background: var(--line); }
 .scopes { background: var(--bg1); display: flex; flex-direction: column; min-height: 0; }
 .scopes-head { display: flex; gap: 2px; padding: 4px; background: var(--bg2); border-bottom: 1px solid var(--line); }
 .scopes-head button { padding: 2px 8px; font-size: 11px; background: transparent; border-color: transparent; }
 .scopes-head button.active { background: var(--bg4); border-color: var(--line2); }
 .scope-canvas { flex: 1; min-height: 0; width: 100%; object-fit: contain; background: #0c0d10; }
-.clip-strip { height: 86px; flex-shrink: 0; display: flex; gap: 6px; padding: 6px 8px; overflow-x: auto; background: var(--bg1); }
+.clip-strip { height: 80px; flex-shrink: 0; display: flex; gap: 6px; padding: 6px 8px; overflow-x: auto; background: var(--bg1); }
 .strip-item { width: 112px; flex-shrink: 0; cursor: pointer; border: 2px solid transparent; border-radius: 4px; }
 .strip-item.selected { border-color: var(--accent); }
 .strip-thumb { height: 52px; background-color: #222; background-repeat: no-repeat; border-radius: 2px; }
 .strip-label { font-size: 10px; padding: 2px; font-variant-numeric: tabular-nums; display: flex; gap: 4px; align-items: center; }
 .strip-label span:first-child { color: var(--accent); font-weight: 700; }
 .graded-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent2); display: inline-block; }
-.color-bottom { flex: 0 0 auto; background: var(--bg1); min-height: 250px; display: flex; }
-.color-timeline { flex: 0 0 170px; display: flex; }
+.color-bottom { flex: 0 0 236px; background: var(--bg1); display: flex; overflow: hidden; }
+.color-timeline { flex: 0 0 150px; display: flex; }
 .grade-panel { flex: 1; display: grid; grid-template-columns: auto 1fr 240px; gap: 1px; background: var(--line); min-width: 0; }
 .wheels { display: flex; gap: 14px; padding: 10px 14px; background: var(--bg1); }
 .wheel { display: flex; flex-direction: column; align-items: center; gap: 4px; }
@@ -282,7 +282,7 @@ input[type='color'] { padding: 0; width: 44px; height: 22px; background: none; }
 .strip-name { font-weight: 700; }
 .strip-btns { display: flex; gap: 4px; }
 .strip-btns button { padding: 2px 8px; font-weight: 700; font-size: 11px; }
-.pan-knob { width: 40px; height: 40px; border-radius: 50%; background: radial-gradient(circle at 40% 35%, #4a4a52, #26262b); position: relative; cursor: ew-resize; box-shadow: 0 2px 4px #000; }
+.pan-knob { margin-bottom: 14px; width: 40px; height: 40px; border-radius: 50%; background: radial-gradient(circle at 40% 35%, #4a4a52, #26262b); position: relative; cursor: ew-resize; box-shadow: 0 2px 4px #000; }
 .pan-indicator { position: absolute; left: 19px; top: 3px; width: 2px; height: 15px; background: var(--accent); transform-origin: 1px 17px; }
 .pan-knob span { position: absolute; bottom: -14px; left: 0; right: 0; text-align: center; font-size: 9px; color: var(--text-dim); }
 .fader-wrap { flex: 1; display: grid; grid-template-columns: 1fr 14px; grid-template-rows: 1fr auto; gap: 4px 6px; width: 100%; padding: 8px 6px 0; min-height: 0; }
