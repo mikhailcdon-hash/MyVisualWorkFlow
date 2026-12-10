@@ -163,6 +163,7 @@ scripts/e2e.mjs  automated end-to-end test that drives the real app
 - [x] Stylize effects: glow, pixelate, color fringe, lens distortion, mirror/kaleidoscope, posterize, invert
 - [x] Smart edit tools (right-click): Detect Scene Cuts, Remove Silences, Close All Gaps; auto-duck music under dialogue (Audio page → Duck)
 - [x] Social versions: one click makes a 9:16 / 1:1 / 4:5 copy of the timeline with smart auto reframe that follows the subject; every timeline keeps its own frame size
+- [x] Polish: console-style mixer and loudness card, viewer header that fits small windows, Deliver presets for Reels/TikTok/Shorts (9:16), Instagram 1:1 and 4:5 that offer to make the reframed version for you
 - [x] Fixed a rare export freeze at the very end (the final audio pad now has a fixed length)
 - [x] Reliability pass: export can't hang if FFmpeg fails, cancel always works, atomic project saves, safer undo with media, linked clips stay correctly paired after overwrite/insert, ripple keeps audio in sync, locked tracks are respected
 

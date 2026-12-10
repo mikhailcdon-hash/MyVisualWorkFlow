@@ -453,5 +453,24 @@ console.log('m23 ramp before', before23, 'after', JSON.stringify(m23));
   await sleep(500);
   console.log('m26 back to original size', await page.evaluate(() => { const p = window.__myvideo.useStore.getState().project; return `${p.width}x${p.height}`; }));
 }
+
+// ---- M27: Deliver social preset offers to make a vertical version; narrow-window layout ----
+{
+  await page.evaluate(() => window.__myvideo.useStore.getState().set({ page: 'deliver' }));
+  await sleep(600);
+  await page.locator('.preset', { hasText: 'Vertical 9:16' }).click();
+  await sleep(300);
+  const notice = await page.locator('.social-notice').count();
+  await shot('23-deliver-social');
+  await page.locator('.social-notice button', { hasText: 'Not now' }).click();
+  console.log('m27 social preset notice', notice, 'after dismiss', await page.locator('.social-notice').count());
+  await page.setViewportSize?.({ width: 1280, height: 800 });
+  await page.evaluate(() => window.__myvideo.useStore.getState().set({ page: 'audio' }));
+  await sleep(800);
+  await shot('24-audio-1280');
+  const wrapped = await page.evaluate(() => [...document.querySelectorAll('.viewer-head')].map((h) => h.scrollHeight > h.clientHeight + 2));
+  console.log('m27 viewer header wraps', JSON.stringify(wrapped));
+  await page.evaluate(() => window.__myvideo.useStore.getState().set({ page: 'edit' }));
+}
 console.log('console errors:', errors.length ? errors.slice(0, 10).join('\n') : 'none');
 await app.close();
