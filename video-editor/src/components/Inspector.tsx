@@ -2,11 +2,12 @@
 // audio, title text, transition) or the project settings when nothing is selected.
 import React from 'react';
 import { useStore } from '../store';
-import type { Clip, KeyProp, TitleData, Transform, TransitionType } from '../types';
+import type { ChromaKey, Clip, KeyProp, TitleData, Transform, TransitionType, VideoFx } from '../types';
 import { baseValue, formatTC, fromDb, hasSpeedRamp, keyframeTimes, kfValueAt, removeKeyframe, setKeyframe, snapFrame, speedAt, SPEED_RAMP_PRESETS, srcDurationOf, toDb } from '../model';
 import type { SpeedRampPreset } from '../model';
 import { Section, Select, Slider, TextField, Toggle } from './ui';
 import { changeSpeed, changeSpeedRamp } from './Timeline';
+import { cleanKeyer, cleanVfx, DEFAULT_KEYER, isKeyerActive, isVfxActive, KEY_BLUE, KEY_GREEN, NEUTRAL_VFX, rgb01ToHex } from '../engine/keyer';
 
 export default function Inspector() {
   const selection = useStore((s) => s.selection);
@@ -112,6 +113,8 @@ function ClipInspector({ clip: c, count, audioPartner }: { clip: Clip; count: nu
           <Slider label="Fade out" value={c.fadeOut} min={0} max={Math.min(10, c.duration / 2)} step={1 / p.fps} def={0} unit="s" onChange={(v, l) => upd({ fadeOut: v }, l)} />
         </Section>
       )}
+      {isVisual && c.kind === 'media' && <KeyerSection clip={c} />}
+      {isVisual && c.kind === 'media' && <StylizeSection clip={c} />}
       {isVisual && <TransitionEditor clip={c} />}
       {c.kind === 'media' && media?.kind !== 'image' && (
         <Section title="Speed">
@@ -194,6 +197,126 @@ function AudioSection({ clip: c }: { clip: Clip }) {
         <button className="small-btn" onClick={() => setFx({ low: 0, mid: 0, high: 0, comp: 0, denoise: 0 })}>Reset</button>
       </div>
       {fx.denoise > 0 && <div className="dim small">Noise reduction is applied when you render (not in live preview).</div>}
+    </Section>
+  );
+}
+
+/** Average a 5×5 patch of the program viewer canvas under a click. Escape / clicking elsewhere cancels (null). */
+function pickFromViewer(onDone: (hex: string | null) => void): boolean {
+  const canvas = document.querySelector<HTMLCanvasElement>('.viewer-canvas canvas');
+  if (!canvas) return false;
+  document.body.classList.add('picking-color');
+  const finish = (hex: string | null) => {
+    window.removeEventListener('pointerdown', down, true);
+    window.removeEventListener('keydown', key, true);
+    document.body.classList.remove('picking-color');
+    onDone(hex);
+  };
+  const down = (e: PointerEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const r = canvas.getBoundingClientRect();
+    if (e.button !== 0 || e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) { finish(null); return; }
+    const x = ((e.clientX - r.left) / r.width) * canvas.width, y = ((e.clientY - r.top) / r.height) * canvas.height;
+    const tmp = document.createElement('canvas');
+    tmp.width = tmp.height = 5;
+    const ctx = tmp.getContext('2d', { willReadFrequently: true });
+    if (!ctx) { finish(null); return; }
+    ctx.drawImage(canvas, Math.round(x) - 2, Math.round(y) - 2, 5, 5, 0, 0, 5, 5);
+    const d = ctx.getImageData(0, 0, 5, 5).data;
+    let rs = 0, gs = 0, bs = 0;
+    for (let i = 0; i < d.length; i += 4) { rs += d[i]; gs += d[i + 1]; bs += d[i + 2]; }
+    const n = (d.length / 4) * 255;
+    finish(rgb01ToHex(rs / n, gs / n, bs / n));
+  };
+  const key = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); finish(null); } };
+  window.addEventListener('pointerdown', down, true);
+  window.addEventListener('keydown', key, true);
+  return true;
+}
+
+const pct = (v: number) => `${Math.round(v * 100)}%`;
+const pctOff = (v: number) => (v > 0 ? pct(v) : 'Off');
+
+/** Green / blue screen keyer: the key color becomes transparent so the tracks below show through. */
+function KeyerSection({ clip: c }: { clip: Clip }) {
+  const [picking, setPicking] = React.useState(false);
+  const k: ChromaKey = c.keyer ?? { ...DEFAULT_KEYER, enabled: false };
+  const on = isKeyerActive(c.keyer);
+  const set = (patch: Partial<ChromaKey>, live?: boolean) => useStore.getState().updateClip(c.id, { keyer: cleanKeyer({ ...k, ...patch }) }, live);
+  const pick = () => {
+    if (picking) return;
+    // show the unkeyed image while picking (a live edit, so pick + key is one undo step)
+    if (on) useStore.getState().updateClip(c.id, { keyer: { ...k, enabled: false } }, true);
+    const ok = pickFromViewer((hex) => {
+      setPicking(false);
+      if (hex) useStore.getState().updateClip(c.id, { keyer: { ...k, color: hex, enabled: true } }, false);
+      else if (on) useStore.getState().cancelEdit();
+    });
+    if (!ok) {
+      if (on) useStore.getState().cancelEdit();
+      useStore.getState().toast('Open the viewer to pick a key color');
+      return;
+    }
+    setPicking(true);
+    useStore.getState().toast('Click the screen color in the viewer (Esc cancels)');
+  };
+  return (
+    <Section title="Keyer" defaultOpen={on}>
+      <Toggle label="Enable" value={on} onChange={(v) => set({ enabled: v })} />
+      <div className="field-row">
+        <label>Key color</label>
+        <div className="keyer-color">
+          <input type="color" value={k.color} onChange={(e) => set({ color: e.target.value, enabled: true })} />
+          <button className={`small-btn ${k.color === KEY_GREEN ? 'active' : ''}`} onClick={() => set({ color: KEY_GREEN, enabled: true })}>Green</button>
+          <button className={`small-btn ${k.color === KEY_BLUE ? 'active' : ''}`} onClick={() => set({ color: KEY_BLUE, enabled: true })}>Blue</button>
+          <button className={`small-btn ${picking ? 'active' : ''}`} title="Pick the key color from the viewer" onClick={pick}>Pick</button>
+        </div>
+      </div>
+      {on && (
+        <>
+          <Slider label="Tolerance" value={k.tolerance} min={0} max={1} step={0.01} def={DEFAULT_KEYER.tolerance} format={pct} onChange={(v, l) => set({ tolerance: v }, l)} />
+          <Slider label="Softness" value={k.softness} min={0} max={1} step={0.01} def={DEFAULT_KEYER.softness} format={pct} onChange={(v, l) => set({ softness: v }, l)} />
+          <Slider label="Spill" value={k.spill} min={0} max={1} step={0.01} def={DEFAULT_KEYER.spill} format={pctOff} onChange={(v, l) => set({ spill: v }, l)} />
+          <Slider label="Shrink" value={k.shrink ?? 0} min={0} max={1} step={0.01} def={0} format={pctOff} onChange={(v, l) => set({ shrink: v }, l)} />
+          <Toggle label="Show matte" value={!!k.matte} onChange={(v) => set({ matte: v })} />
+          <div className="btn-row">
+            <button className="small-btn" onClick={() => useStore.getState().updateClip(c.id, { keyer: undefined })}>Reset</button>
+          </div>
+        </>
+      )}
+      <div className="dim small">
+        {on ? 'Raise Tolerance until the screen is gone, add Softness for clean edges, Spill removes the colored fringe. Put the background on a track below.'
+          : 'Makes a green or blue screen transparent so the tracks below show through.'}
+      </div>
+    </Section>
+  );
+}
+
+const MIRROR_OPTIONS: { value: NonNullable<VideoFx['mirror']>; label: string }[] = [
+  { value: 'none', label: 'None' },
+  { value: 'h', label: 'Left ↔ right' },
+  { value: 'v', label: 'Top ↕ bottom' },
+  { value: 'quad', label: 'Kaleidoscope (4)' },
+];
+
+/** Stylize effects (glow, pixelate, color fringe, lens distortion, posterize, mirror, invert). */
+function StylizeSection({ clip: c }: { clip: Clip }) {
+  const fx: Required<VideoFx> = { ...NEUTRAL_VFX, ...c.vfx };
+  const set = (patch: Partial<VideoFx>, live?: boolean) => useStore.getState().updateClip(c.id, { vfx: cleanVfx({ ...c.vfx, ...patch }) }, live);
+  const active = isVfxActive(c.vfx);
+  return (
+    <Section title="Stylize" defaultOpen={active}>
+      <Slider label="Glow" value={fx.glow} min={0} max={1} step={0.01} def={0} format={pctOff} onChange={(v, l) => set({ glow: v }, l)} />
+      {fx.glow > 0 && <Slider label="Glow threshold" value={fx.glowThreshold} min={0} max={1} step={0.01} def={NEUTRAL_VFX.glowThreshold} format={pct} onChange={(v, l) => set({ glowThreshold: v }, l)} />}
+      <Slider label="Pixelate" value={fx.pixelate} min={0} max={80} step={1} def={0} format={(v) => (v >= 1 ? `${v} px` : 'Off')} onChange={(v, l) => set({ pixelate: v < 1 ? 0 : v }, l)} />
+      <Slider label="Color fringe" value={fx.aberration} min={0} max={1} step={0.01} def={0} format={pctOff} onChange={(v, l) => set({ aberration: v }, l)} />
+      <Slider label="Lens distort" value={fx.lensDistort} min={-1} max={1} step={0.01} def={0}
+        format={(v) => (Math.abs(v) < 0.005 ? 'Off' : `${v > 0 ? 'Barrel' : 'Pinch'} ${Math.round(Math.abs(v) * 100)}%`)} onChange={(v, l) => set({ lensDistort: Math.abs(v) < 0.005 ? 0 : v }, l)} />
+      <Slider label="Posterize" value={fx.posterize} min={0} max={16} step={1} def={0} format={(v) => (v >= 2 ? `${v} levels` : 'Off')} onChange={(v, l) => set({ posterize: v < 2 ? 0 : v }, l)} />
+      <Select label="Mirror" value={fx.mirror} options={MIRROR_OPTIONS} onChange={(v) => set({ mirror: v })} />
+      <Toggle label="Invert colors" value={fx.invert} onChange={(v) => set({ invert: v })} />
+      {active && <div className="btn-row"><button className="small-btn" onClick={() => useStore.getState().updateClip(c.id, { vfx: undefined })}>Reset</button></div>}
     </Section>
   );
 }

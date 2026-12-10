@@ -8,10 +8,14 @@
 // Serial color nodes: a layer with extra node grades is first graded node by
 // node into an offscreen "node target" (in the clip's own image space, no
 // transform), then that result is composited like any other layer.
+// Keyer + stylize: a layer with `keyer`/`vfx` is first run through the FX pre-pass
+// (FX_FS) into an offscreen target in its own image space; that keyed/stylized image
+// then replaces the source for the grade, nodes and composite. Layers without them skip it.
 // The same engine renders preview frames and export frames, so exports match.
-import type { BlendMode, ColorGrade, Transform } from '../types';
+import type { BlendMode, ChromaKey, ColorGrade, Transform, VideoFx } from '../types';
 import { getLut, type Lut3D } from './lut';
 import { bakeCurves, bakeHueCurves, isIdentity, isNeutralHueCurves } from './curves';
+import { hexToRgb01, isKeyerActive, isVfxActive, keyChannel, keyChroma, luma709, MIN_KEY_CHROMA, pixelBlockUV } from './keyer';
 
 export type LayerSource =
   | { kind: 'element'; el: TexImageSource; w: number; h: number }
@@ -32,6 +36,8 @@ export interface Layer {
   offset?: [number, number]; // extra translation in project px (slides)
   scaleMul?: number; // extra scale (zoom transition)
   fill?: boolean; // stretch to fill instead of fit (titles, solids)
+  keyer?: ChromaKey; // chroma key (pre-pass in image space, before the grade); only set when enabled
+  vfx?: VideoFx; // stylize effects (same pre-pass); only set when something is on
 }
 
 const VS = `#version 300 es
@@ -243,6 +249,143 @@ in vec2 v_uv; out vec4 o;
 uniform sampler2D u_tex;
 void main(){ vec4 c = texture(u_tex, vec2(v_uv.x, 1.0 - v_uv.y)); o = vec4(c.rgb + (1.0 - c.a) * 0.0, 1.0); }`;
 
+// Per-clip pre-pass (chroma key + stylize), run in the clip's own image space before
+// the grade / composite, so keyed pixels become real transparency. Input and output use
+// the source layout (row 0 = image top); all sizes are fractions of the image height,
+// so preview (proxies, preview scale) and export look the same.
+//  u_pass 0: warp (mirror, lens) -> sample (aberration, pixelate) -> key + despill (+ shrink)
+//            -> posterize / invert, premultiplied out (or the matte as opaque grey)
+//  u_pass 1: glow bright-pass + horizontal blur into a quarter-size target
+//  u_pass 2: vertical blur of that + add onto the pass-0 image (u_base)
+const FX_FS = `#version 300 es
+precision highp float;
+in vec2 v_uv; in vec2 v_out;
+out vec4 o;
+uniform sampler2D u_tex;
+uniform sampler2D u_base;
+uniform int u_pass;
+uniform vec2 u_texel;
+uniform float u_aspect;
+uniform float u_mirror, u_lens, u_pixel, u_aberr;
+uniform float u_keyOn, u_tol, u_soft, u_spill, u_shrink, u_matte, u_keyCh, u_keyNorm, u_keyY;
+uniform vec2 u_keyCbCr;
+uniform float u_poster, u_invert;
+uniform float u_glow, u_glowThr;
+uniform vec2 u_dir;
+
+const vec3 W709 = vec3(0.2126, 0.7152, 0.0722);
+
+vec3 straight(vec4 t){ return t.a > 0.0 ? t.rgb / t.a : vec3(0.0); }
+vec2 chroma(vec3 c){ float y = dot(c, W709); return vec2((c.b - y) / 1.8556, (c.r - y) / 1.5748); }
+// chroma distance from the key, brightness-compensated so shadows / hot spots of the screen key too
+float keyA(vec3 c){
+  float g = clamp(u_keyY / max(1e-4, dot(c, W709)), 0.5, 2.0);
+  vec2 p = chroma(c) * g;
+  float kn = length(u_keyCbCr);
+  if (kn < 1e-6) return smoothstep(u_tol, u_tol + u_soft, length(p) / u_keyNorm);
+  vec2 kd = u_keyCbCr / kn;
+  float along = dot(p, kd);
+  float perp = length(p - along * kd);
+  // off-hue error + only the saturation shortfall (a more saturated screen still keys fully)
+  return smoothstep(u_tol, u_tol + u_soft, (perp * kn / max(kn, along) + max(0.0, kn - along)) / u_keyNorm);
+}
+
+vec4 keyed(vec2 uv){
+  vec4 t = texture(u_tex, uv);
+  if (u_keyOn < 0.5) return t;
+  vec3 c = straight(t);
+  float m = keyA(c);
+  if (u_shrink > 0.0 && m > 0.0) {
+    vec2 r = vec2(u_shrink / u_aspect, u_shrink);
+    for (int i = 0; i < 8; i++) {
+      float a = float(i) * 0.785398;
+      m = min(m, keyA(straight(texture(u_tex, uv + vec2(cos(a), sin(a)) * r))));
+    }
+  }
+  if (u_spill > 0.0) {
+    float k = u_keyCh < 0.5 ? c.r : u_keyCh < 1.5 ? c.g : c.b;
+    float lim = u_keyCh < 0.5 ? max(c.g, c.b) : u_keyCh < 1.5 ? max(c.r, c.b) : max(c.r, c.g);
+    k = mix(k, min(k, lim), u_spill);
+    if (u_keyCh < 0.5) c.r = k; else if (u_keyCh < 1.5) c.g = k; else c.b = k;
+  }
+  float a = t.a * m;
+  return vec4(c * a, a);
+}
+
+// pixelate: average of 4 keyed taps inside the block (steadier than one point sample)
+vec4 sampleAt(vec2 uv){
+  if (u_pixel <= 0.0) return keyed(uv);
+  vec2 bs = vec2(u_pixel / u_aspect, u_pixel);
+  vec2 c = (floor((uv - 0.5) / bs) + 0.5) * bs + 0.5;
+  vec2 q = bs * 0.25;
+  return 0.25 * (keyed(c + vec2(-q.x, -q.y)) + keyed(c + vec2(q.x, -q.y)) + keyed(c + vec2(-q.x, q.y)) + keyed(c + vec2(q.x, q.y)));
+}
+
+vec2 warp(vec2 uv){
+  if (u_mirror > 0.5) {
+    if ((u_mirror < 1.5 || u_mirror > 2.5) && uv.x > 0.5) uv.x = 1.0 - uv.x;
+    if (u_mirror > 1.5 && uv.y > 0.5) uv.y = 1.0 - uv.y;
+  }
+  if (u_lens != 0.0) {
+    // radius normalized so the corners are at 1; k > 0 barrel (corners stay put), k < 0 pincushion
+    vec2 d = (uv - 0.5) * vec2(u_aspect, 1.0) / length(vec2(u_aspect, 1.0)) * 2.0;
+    float r2 = dot(d, d);
+    float k = u_lens > 0.0 ? u_lens * 0.6 : u_lens * 0.5;
+    float f = (1.0 + k * r2) / (k > 0.0 ? 1.0 + k : 1.0);
+    uv = 0.5 + (uv - 0.5) * f;
+  }
+  return uv;
+}
+
+void main(){
+  if (u_pass == 1) {
+    // bright pass + horizontal gaussian; two rows per tap so thin highlights are not skipped
+    vec3 acc = vec3(0.0); float ws = 0.0;
+    for (int i = -6; i <= 6; i++) {
+      float fi = float(i);
+      float w = exp(-fi * fi / 18.0);
+      vec2 p = v_uv + u_dir * fi;
+      vec4 s = 0.5 * (texture(u_tex, p + vec2(0.0, u_texel.y)) + texture(u_tex, p - vec2(0.0, u_texel.y)));
+      float l = dot(straight(s), W709);
+      acc += s.rgb * smoothstep(u_glowThr, u_glowThr + 0.2, l) * w;
+      ws += w;
+    }
+    o = vec4(acc / ws, 1.0);
+    return;
+  }
+  if (u_pass == 2) {
+    vec3 acc = vec3(0.0); float ws = 0.0;
+    for (int i = -6; i <= 6; i++) {
+      float fi = float(i);
+      float w = exp(-fi * fi / 18.0);
+      acc += texture(u_tex, v_uv + u_dir * fi).rgb * w;
+      ws += w;
+    }
+    vec4 b = texture(u_base, v_uv);
+    vec3 rgb = min(b.rgb + acc / ws * u_glow * 2.5, vec3(1.0));
+    float a = clamp(max(b.a, max(rgb.r, max(rgb.g, rgb.b))), 0.0, 1.0);
+    o = vec4(rgb, a);
+    return;
+  }
+  vec2 uv = warp(v_uv);
+  vec4 t;
+  if (u_aberr > 0.0) {
+    // color fringe: red pushed outward, blue inward (premultiplied channels stay <= alpha)
+    vec4 cg = sampleAt(uv);
+    vec4 cr = sampleAt(0.5 + (uv - 0.5) * (1.0 + u_aberr));
+    vec4 cb = sampleAt(0.5 + (uv - 0.5) * (1.0 - u_aberr));
+    t = vec4(cr.r, cg.g, cb.b, max(cg.a, max(cr.a, cb.a)));
+  } else t = sampleAt(uv);
+  if (u_matte > 0.5) { o = vec4(vec3(t.a), 1.0); return; }
+  if (u_poster >= 2.0 || u_invert > 0.5) {
+    vec3 c = straight(t);
+    if (u_poster >= 2.0) c = floor(clamp(c, 0.0, 1.0) * (u_poster - 1.0) + 0.5) / (u_poster - 1.0);
+    if (u_invert > 0.5) c = 1.0 - clamp(c, 0.0, 1.0);
+    t = vec4(c * t.a, t.a);
+  }
+  o = t;
+}`;
+
 function compile(gl: WebGL2RenderingContext, vs: string, fs: string) {
   const mk = (type: number, src: string) => {
     const s = gl.createShader(type)!;
@@ -273,6 +416,7 @@ export class GLRenderer {
   gl: WebGL2RenderingContext;
   private prog: ReturnType<typeof compile>;
   private blit: ReturnType<typeof compile>;
+  private fx: ReturnType<typeof compile>;
   private vbo: WebGLBuffer;
   private textures = new Map<string, { tex: WebGLTexture; w: number; h: number; used: number }>();
   private lutTex = new Map<string, WebGLTexture>();
@@ -298,6 +442,7 @@ export class GLRenderer {
     this.gl = gl;
     this.prog = compile(gl, VS, FS);
     this.blit = compile(gl, VS, BLIT_FS);
+    this.fx = compile(gl, VS, FX_FS);
     this.vbo = gl.createBuffer()!;
     gl.bindBuffer(gl.ARRAY_BUFFER, this.vbo);
     gl.enableVertexAttribArray(0);
@@ -539,8 +684,8 @@ export class GLRenderer {
   }
 
   /** A pair of offscreen targets of the given size for node passes (cached, reused across frames). */
-  private nodePair(w: number, h: number): Target[] {
-    const key = `${w}x${h}`;
+  private nodePair(w: number, h: number, tag = ''): Target[] {
+    const key = `${tag}${w}x${h}`;
     let e = this.nodeTargets.get(key);
     if (!e) {
       const gl = this.gl;
@@ -562,7 +707,7 @@ export class GLRenderer {
         // half-float targets not renderable after all: fall back to 8-bit
         for (const t of pair) { gl.deleteFramebuffer(t.fb); gl.deleteTexture(t.tex); }
         this.nodeFormat = 'u8';
-        return this.nodePair(w, h);
+        return this.nodePair(w, h, tag);
       }
       e = { pair, used: 0 };
       this.nodeTargets.set(key, e);
@@ -622,6 +767,104 @@ export class GLRenderer {
     return [clamp(bw * k), clamp(bh * k)];
   }
 
+  /** True when the layer needs the keyer / stylize pre-pass. */
+  private hasFx(layer: Layer) {
+    return isKeyerActive(layer.keyer) || isVfxActive(layer.vfx);
+  }
+
+  /**
+   * Keyer + stylize pre-pass: render `input` (a clip source, row 0 = image top) through FX_FS
+   * into a node-sized target with the same layout, so it can replace the source everywhere.
+   */
+  private runFx(input: WebGLTexture, layer: Layer, srcW: number, srcH: number): Target {
+    const gl = this.gl;
+    const P = this.fx;
+    const u = P.u;
+    const [w, h] = this.nodeSize(layer, srcW, srcH);
+    const pair = this.nodePair(w, h, 'fx:');
+    const quadFor = (qw: number, qh: number) => new Float32Array([0, qh, 0, 0, qw, qh, 1, 0, 0, 0, 0, 1, qw, 0, 1, 1]);
+    const k = isKeyerActive(layer.keyer) ? layer.keyer : null;
+    const fx = layer.vfx ?? {};
+    const aspect = w / h;
+    gl.useProgram(P.p);
+    gl.disable(gl.BLEND);
+    // pass 0: key + stylize
+    gl.bindFramebuffer(gl.FRAMEBUFFER, pair[0].fb);
+    gl.viewport(0, 0, w, h);
+    gl.uniform2f(u.u_res, w, h);
+    gl.uniform1i(u.u_pass, 0);
+    gl.uniform1f(u.u_aspect, aspect);
+    gl.uniform2f(u.u_texel, 1 / Math.max(1, srcW), 1 / Math.max(1, srcH));
+    const mirror = fx.mirror ?? 'none';
+    gl.uniform1f(u.u_mirror, mirror === 'h' ? 1 : mirror === 'v' ? 2 : mirror === 'quad' ? 3 : 0);
+    gl.uniform1f(u.u_lens, Math.max(-1, Math.min(1, fx.lensDistort ?? 0)));
+    gl.uniform1f(u.u_pixel, (fx.pixelate ?? 0) >= 1 ? pixelBlockUV(fx.pixelate!) : 0);
+    gl.uniform1f(u.u_aberr, Math.max(0, fx.aberration ?? 0) * 0.02);
+    gl.uniform1f(u.u_keyOn, k ? 1 : 0);
+    if (k) {
+      const [cb, cr] = keyChroma(k.color);
+      gl.uniform2f(u.u_keyCbCr, cb, cr);
+      gl.uniform1f(u.u_keyNorm, Math.max(MIN_KEY_CHROMA, Math.hypot(cb, cr)));
+      gl.uniform1f(u.u_keyY, luma709(...hexToRgb01(k.color)));
+      gl.uniform1f(u.u_tol, k.tolerance);
+      gl.uniform1f(u.u_soft, Math.max(0.001, k.softness));
+      gl.uniform1f(u.u_spill, Math.max(0, Math.min(1, k.spill)));
+      gl.uniform1f(u.u_keyCh, keyChannel(k.color));
+      gl.uniform1f(u.u_shrink, Math.max(0, k.shrink ?? 0) * 6 / 1080);
+    } else {
+      gl.uniform1f(u.u_spill, 0);
+      gl.uniform1f(u.u_shrink, 0);
+    }
+    gl.uniform1f(u.u_matte, k?.matte ? 1 : 0);
+    gl.uniform1f(u.u_poster, (fx.posterize ?? 0) >= 2 ? Math.round(fx.posterize!) : 0);
+    gl.uniform1f(u.u_invert, fx.invert ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, this.dummy2D);
+    gl.uniform1i(u.u_base, 5);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(u.u_tex, 0);
+    gl.bindTexture(gl.TEXTURE_2D, input);
+    gl.bufferData(gl.ARRAY_BUFFER, quadFor(w, h), gl.DYNAMIC_DRAW);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    let out = pair[0];
+    const glow = k?.matte ? 0 : Math.max(0, fx.glow ?? 0);
+    if (glow > 0) {
+      // glow: bright pass + separable blur at quarter size, added back on top
+      const qw = Math.max(2, Math.round(w / 4)), qh = Math.max(2, Math.round(h / 4));
+      const q = this.nodePair(qw, qh, 'fxq:')[0];
+      const step = 0.05 / 6; // blur radius ~5% of the image height
+      gl.uniform1f(u.u_glow, glow);
+      gl.uniform1f(u.u_glowThr, Math.max(0, Math.min(1, fx.glowThreshold ?? 0.6)));
+      gl.bindFramebuffer(gl.FRAMEBUFFER, q.fb);
+      gl.viewport(0, 0, qw, qh);
+      gl.uniform2f(u.u_res, qw, qh);
+      gl.uniform1i(u.u_pass, 1);
+      gl.uniform2f(u.u_texel, 1 / w, 1 / h);
+      gl.uniform2f(u.u_dir, step / aspect, 0);
+      gl.bindTexture(gl.TEXTURE_2D, pair[0].tex);
+      gl.bufferData(gl.ARRAY_BUFFER, quadFor(qw, qh), gl.DYNAMIC_DRAW);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.bindFramebuffer(gl.FRAMEBUFFER, pair[1].fb);
+      gl.viewport(0, 0, w, h);
+      gl.uniform2f(u.u_res, w, h);
+      gl.uniform1i(u.u_pass, 2);
+      gl.uniform2f(u.u_dir, 0, step);
+      gl.activeTexture(gl.TEXTURE5);
+      gl.bindTexture(gl.TEXTURE_2D, pair[0].tex);
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, q.tex);
+      gl.bufferData(gl.ARRAY_BUFFER, quadFor(w, h), gl.DYNAMIC_DRAW);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      gl.activeTexture(gl.TEXTURE5);
+      gl.bindTexture(gl.TEXTURE_2D, this.dummy2D);
+      gl.activeTexture(gl.TEXTURE0);
+      out = pair[1];
+    }
+    gl.viewport(0, 0, this.pixelW, this.pixelH);
+    gl.useProgram(this.prog.p);
+    return out;
+  }
+
   private setBlend(mode: BlendMode) {
     const gl = this.gl;
     gl.enable(gl.BLEND);
@@ -667,23 +910,33 @@ export class GLRenderer {
         continue;
       }
       const tex = this.getTexture(layer.key, layer.source, layer.dirty);
-      if (layer.nodes?.length) {
+      // keyer / stylize pre-pass: its result stands in for the source from here on
+      let srcTex = tex.tex;
+      let grade = layer.grade;
+      let nodes = layer.nodes;
+      if (this.hasFx(layer)) {
+        srcTex = this.runFx(tex.tex, layer, layer.source.w, layer.source.h).tex;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, this.targets[cur].fb);
+        // "Show matte": the raw black/white matte, ungraded
+        if (isKeyerActive(layer.keyer) && layer.keyer.matte) { grade = grade.bypass ? grade : { ...grade, bypass: true }; nodes = undefined; }
+      }
+      if (nodes?.length) {
         // color nodes: grade the source node by node into a node target, then
         // composite that like the source (transform, opacity, blend, transition, split)
         const [nw, nh] = this.nodeSize(layer, layer.source.w, layer.source.h);
-        const out = this.runNodes(tex.tex, [layer.grade, ...layer.nodes], layer, false, nw, nh, layer.source.w, layer.source.h);
+        const out = this.runNodes(srcTex, [grade, ...nodes], layer, false, nw, nh, layer.source.w, layer.source.h);
         gl.bindFramebuffer(gl.FRAMEBUFFER, this.targets[cur].fb);
-        this.setGradeUniforms({ ...layer.grade, bypass: true }, layer, false, layer.source.w, layer.source.h);
-        this.setOrig(tex.tex);
+        this.setGradeUniforms({ ...grade, bypass: true }, layer, false, layer.source.w, layer.source.h);
+        this.setOrig(srcTex);
         this.setBlend(layer.blend);
         gl.bindTexture(gl.TEXTURE_2D, out.tex);
         gl.bufferData(gl.ARRAY_BUFFER, this.quad(layer, layer.source.w, layer.source.h), gl.DYNAMIC_DRAW);
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         continue;
       }
-      this.setGradeUniforms(layer.grade, layer, false, layer.source.w, layer.source.h);
+      this.setGradeUniforms(grade, layer, false, layer.source.w, layer.source.h);
       this.setBlend(layer.blend);
-      gl.bindTexture(gl.TEXTURE_2D, tex.tex);
+      gl.bindTexture(gl.TEXTURE_2D, srcTex);
       gl.bufferData(gl.ARRAY_BUFFER, this.quad(layer, layer.source.w, layer.source.h), gl.DYNAMIC_DRAW);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }

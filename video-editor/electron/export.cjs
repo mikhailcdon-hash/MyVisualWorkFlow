@@ -104,6 +104,28 @@ function trackFxChain(fx) {
   return chain;
 }
 
+// Auto-duck: the ducked track's sum is compressed hard by the other tracks'
+// sum (sidechain), then mixed with the dry signal (the filter's `mix`), so the
+// result sits about `amount` dB lower while the sidechain is above the threshold
+// (-54 dBFS) and is untouched otherwise. Output = dry·(1 - mix·(1 - w)) where w is
+// the compressor's own gain, ≈ -24 dB for a dialogue-level key (measured with
+// ffmpeg 7), so mix = (1 - 10^(-amount/20)) / (1 - w).
+function duckSettings(d) {
+  const amount = Number(d && d.amount);
+  if (!(amount > 0)) return null;
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  return {
+    amount: clamp(amount, 0, 60),
+    attack: clamp(Number(d.attack ?? 0.02) * 1000 || 20, 0.01, 2000),
+    release: clamp(Number(d.release ?? 0.4) * 1000 || 400, 0.01, 9000),
+  };
+}
+function duckFilter(d) {
+  const w = Math.pow(10, -24 / 20);
+  const mix = Math.min(1, (1 - Math.pow(10, -d.amount / 20)) / (1 - w));
+  return `sidechaincompress=threshold=0.002:ratio=20:attack=${d.attack.toFixed(2)}:release=${d.release.toFixed(2)}:knee=2:link=maximum:detection=rms:mix=${mix.toFixed(4)}`;
+}
+
 function buildArgs(s) {
   const audioOnly = isAudioOnly(s);
   const args = ['-y', '-v', 'error', '-stats'];
@@ -176,23 +198,55 @@ function buildArgs(s) {
   // Clips on a track with channel-strip effects are summed per track first,
   // then run through that track's chain. Clips on tracks without effects go
   // straight to the master mix, so the graph is unchanged when no track has fx.
-  const labels = [];
+  let labels = [];
+  const labelTracks = []; // track id of each entry of `labels`
   const groups = new Map(); // trackId -> { chain, labels }
   clips.forEach((c, i) => {
     const chain = c.trackId ? trackFxChain(s.trackFx && s.trackFx[c.trackId]) : [];
-    if (!chain.length) { labels.push(clipLabels[i]); return; }
+    if (!chain.length) { labels.push(clipLabels[i]); labelTracks.push(c.trackId); return; }
     let g = groups.get(c.trackId);
     if (!g) { g = { chain, labels: [] }; groups.set(c.trackId, g); }
     g.labels.push(clipLabels[i]);
   });
   let ti = 0;
-  for (const g of groups.values()) {
+  for (const [trackId, g] of groups) {
     const sum = g.labels.length > 1 ? `amix=inputs=${g.labels.length}:normalize=0:dropout_transition=0,` : '';
     filters.push(`${g.labels.join('')}${sum}${g.chain.join(',')}[t${ti}]`);
     labels.push(`[t${ti}]`);
+    labelTracks.push(trackId);
     ti++;
   }
   const total = s.duration.toFixed(4);
+  // Auto-duck: each ducked track (summed, after its fx) is compressed by the sum of
+  // all non-ducked tracks (the "key"). Without any key there is nothing to duck
+  // against and the graph stays as above. sidechaincompress stops at the first EOF
+  // of either input and drops what it still buffers, so both inputs are padded
+  // (finite apad) 2 s past the export length; the master atrim cuts that off.
+  const duckOf = (id) => (id && s.trackDuck ? duckSettings(s.trackDuck[id]) : null);
+  const ducked = new Map(); // trackId -> labels
+  const keys = [];
+  labels.forEach((l, k) => {
+    const id = labelTracks[k];
+    if (!duckOf(id)) { keys.push(l); return; }
+    if (!ducked.has(id)) ducked.set(id, []);
+    ducked.get(id).push(l);
+  });
+  if (ducked.size && keys.length) {
+    const len = Math.ceil(Number(total) * 48000) + 2 * 48000;
+    const n = ducked.size;
+    const keySum = keys.length > 1 ? `amix=inputs=${keys.length}:normalize=0:dropout_transition=0,` : '';
+    filters.push(`${keys.join('')}${keySum}asplit=${n + 1}[dkey]${Array.from({ length: n }, (_, k) => `[dks${k}]`).join('')}`);
+    labels = ['[dkey]'];
+    let k = 0;
+    for (const [id, ls] of ducked) {
+      const sum = ls.length > 1 ? `amix=inputs=${ls.length}:normalize=0:dropout_transition=0,` : '';
+      filters.push(`${ls.join('')}${sum}apad=whole_len=${len}[dkin${k}]`);
+      filters.push(`[dks${k}]apad=whole_len=${len}[dksc${k}]`);
+      filters.push(`[dkin${k}][dksc${k}]${duckFilter(duckOf(id))}[dk${k}]`);
+      labels.push(`[dk${k}]`);
+      k++;
+    }
+  }
   if (labels.length) {
     // apad must be finite: an endless apad plus a slowly fed video pipe can make ffmpeg 7 spin forever at the end
     filters.push(`${labels.join('')}amix=inputs=${labels.length}:normalize=0:dropout_transition=0,volume=${(s.masterVolume ?? 1).toFixed(4)},${s.loudness ? `loudnorm=I=${Number(s.loudness)}:TP=-1.5:LRA=11,aresample=48000` : 'alimiter=limit=0.98'},apad=whole_len=${Math.ceil(Number(total) * 48000)},atrim=0:${total}[aout]`);
@@ -272,4 +326,4 @@ function cancel() {
   try { j.proc.kill('SIGKILL'); } catch (_) {}
 }
 
-module.exports = { start, frame, finish, cancel, buildArgs, isAudioOnly, trackFxChain, rampOffset };
+module.exports = { start, frame, finish, cancel, buildArgs, isAudioOnly, trackFxChain, rampOffset, duckSettings, duckFilter };

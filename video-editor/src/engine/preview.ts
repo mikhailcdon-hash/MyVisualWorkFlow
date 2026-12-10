@@ -14,8 +14,12 @@ import { clipsNear, evaluateAudio, evaluateVisual } from './evaluate';
 import { baseLayer, playablePath, staticLayer } from './sources';
 import { projectDuration, speedAt } from '../model';
 
-// Track bus: fader gain -> channel-strip fx (80 Hz high-pass, 3-band EQ, compressor) -> pan -> meter/master
-interface TrackBus { gain: GainNode; pan: StereoPannerNode; analyser: AnalyserNode; hpf: BiquadFilterNode; low: BiquadFilterNode; mid: BiquadFilterNode; high: BiquadFilterNode; comp: DynamicsCompressorNode }
+// Track bus: fader gain -> channel-strip fx (80 Hz high-pass, 3-band EQ, compressor) -> auto-duck gain -> pan -> meter/master
+interface TrackBus { gain: GainNode; pan: StereoPannerNode; analyser: AnalyserNode; hpf: BiquadFilterNode; low: BiquadFilterNode; mid: BiquadFilterNode; high: BiquadFilterNode; comp: DynamicsCompressorNode; duck: GainNode; duckTarget: number }
+
+/** Auto-duck key threshold (peak, linear ≈ -48 dBFS) and how long the key is held after it drops below. */
+const DUCK_KEY_THRESHOLD = 0.004;
+const DUCK_HOLD = 0.15;
 interface AudioVoice { el: HTMLAudioElement; src: MediaElementAudioSourceNode; gain: GainNode; pan: StereoPannerNode; low: BiquadFilterNode; mid: BiquadFilterNode; high: BiquadFilterNode; comp: DynamicsCompressorNode; trackId: string; mediaPath: string }
 
 type FrameListener = (canvas: HTMLCanvasElement) => void;
@@ -29,6 +33,8 @@ export class PreviewEngine {
   private masterAnalysers: AnalyserNode[] = [];
   loudness: LoudnessMeter | null = null;
   private buses = new Map<string, TrackBus>();
+  private duckKeyAt = -Infinity; // AudioContext time the duck key (non-ducked tracks) was last above the threshold
+  private peakBuf: Float32Array<ArrayBuffer> | null = null;
   private raf = 0;
   private needsDraw = true;
   private clockStart = 0;
@@ -106,16 +112,17 @@ export class PreviewEngine {
     const high = ctx.createBiquadFilter(); high.type = 'highshelf'; high.frequency.value = 6000;
     const comp = ctx.createDynamicsCompressor();
     comp.threshold.value = 0; comp.ratio.value = 1; comp.knee.value = 0;
-    gain.connect(hpf).connect(low).connect(mid).connect(high).connect(comp).connect(pan).connect(analyser);
+    const duck = ctx.createGain();
+    gain.connect(hpf).connect(low).connect(mid).connect(high).connect(comp).connect(duck).connect(pan).connect(analyser);
     pan.connect(this.master!);
-    b = { gain, pan, analyser, hpf, low, mid, high, comp };
+    b = { gain, pan, analyser, hpf, low, mid, high, comp, duck, duckTarget: 1 };
     this.buses.set(trackId, b);
     return b;
   }
 
   private dropBus(trackId: string, b: TrackBus) {
     for (const v of [...this.voices.entries()]) if (v[1].trackId === trackId) this.dropVoice(v[0]);
-    for (const n of [b.gain, b.hpf, b.low, b.mid, b.high, b.comp, b.pan, b.analyser]) n.disconnect();
+    for (const n of [b.gain, b.hpf, b.low, b.mid, b.high, b.comp, b.duck, b.pan, b.analyser]) n.disconnect();
     this.buses.delete(trackId);
   }
 
@@ -153,6 +160,52 @@ export class PreviewEngine {
     v.low.disconnect(); v.mid.disconnect(); v.high.disconnect(); v.comp.disconnect();
     v.el.removeAttribute('src');
     this.voices.delete(id);
+  }
+
+  /** Peak (linear) of the last block an analyser holds. */
+  private peakOf(a: AnalyserNode): number {
+    if (!this.peakBuf || this.peakBuf.length !== a.fftSize) this.peakBuf = new Float32Array(a.fftSize);
+    const buf = this.peakBuf;
+    a.getFloatTimeDomainData(buf);
+    let m = 0;
+    for (let i = 0; i < buf.length; i++) { const x = Math.abs(buf[i]); if (x > m) m = x; }
+    return m;
+  }
+
+  /**
+   * Auto-duck (preview approximation of the export's sidechain compressor):
+   * while any non-ducked audio track is above the key threshold, every ducked
+   * track's duck gain glides to -amount dB (attack), and back to 0 dB (release)
+   * once the key has been quiet for DUCK_HOLD seconds.
+   */
+  private updateDucking(p: Project) {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    const audio = p.tracks.filter((tr) => tr.kind === 'audio');
+    const anyDuck = audio.some((tr) => tr.duck && tr.duck.amount > 0);
+    if (anyDuck) {
+      let key = 0;
+      for (const tr of audio) {
+        if (tr.duck && tr.duck.amount > 0) continue;
+        const b = this.buses.get(tr.id);
+        if (b) key = Math.max(key, this.peakOf(b.analyser));
+      }
+      if (key > DUCK_KEY_THRESHOLD) this.duckKeyAt = now;
+    }
+    const keyOn = anyDuck && now - this.duckKeyAt < DUCK_HOLD;
+    for (const tr of audio) {
+      const b = this.buses.get(tr.id);
+      if (!b) continue;
+      const d = tr.duck && tr.duck.amount > 0 ? tr.duck : null;
+      const target = d && keyOn ? Math.pow(10, -Math.min(60, d.amount) / 20) : 1;
+      if (Math.abs(target - b.duckTarget) < 1e-4) continue;
+      const tc = target < b.duckTarget ? (d?.attack ?? 0.02) : (d?.release ?? 0.4);
+      b.duck.gain.cancelScheduledValues(now);
+      b.duck.gain.setValueAtTime(b.duck.gain.value, now);
+      b.duck.gain.setTargetAtTime(target, now, Math.max(0.005, tc / 3));
+      b.duckTarget = target;
+    }
   }
 
   /** Peak level (linear 0..1) per channel of master, and per track. */
@@ -286,6 +339,7 @@ export class PreviewEngine {
         b.comp.ratio.value = amt > 0 ? 1 + 7 * amt : 1;
         b.comp.knee.value = amt > 0 ? 10 : 0;
       }
+      this.updateDucking(p);
     }
     for (const [id, v] of this.voices) if (!audible.has(id) && !v.el.paused) v.el.pause();
     // release the buses of tracks that no longer exist (deleted, other timeline)

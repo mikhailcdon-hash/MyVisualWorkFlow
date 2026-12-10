@@ -90,5 +90,62 @@ describe('export filter graph (electron/export.cjs)', () => {
     expect(ramped).toMatch(/concat=n=20:v=0:a=1,volume=1\.0000,adelay=0:all=1\[a3\]/);
     expect(ramped).toContain('apad=whole_len=4800,atrim=end_sample=4800[r3t0]');
   });
+
+  describe('auto-duck (sidechaincompress)', () => {
+    const finiteApads = (g: string) => (g.match(/apad[^,;\[]*/g) || []).every((a) => /^apad=whole_len=\d+$/.test(a));
+
+    it('leaves the graph unchanged without ducking, with amount 0, or when every track is ducked', () => {
+      const plain = graph(buildArgs(base()));
+      expect(graph(buildArgs(base({ trackDuck: {} })))).toBe(plain);
+      expect(graph(buildArgs(base({ trackDuck: { A1: { amount: 0 } } })))).toBe(plain);
+      // nothing to duck against: ducking does nothing
+      expect(graph(buildArgs(base({ trackDuck: { A1: { amount: 12 }, A2: { amount: 6 } } })))).toBe(plain);
+      expect(plain).not.toContain('sidechaincompress');
+    });
+
+    it('compresses the ducked track sum with the other tracks as sidechain', () => {
+      const g = graph(buildArgs(base({ trackDuck: { A1: { amount: 12 } } })));
+      const parts = g.split(';');
+      // key = the non-ducked track (A2), split into the master copy and one sidechain copy
+      expect(parts).toContain('[a2]asplit=2[dkey][dks0]');
+      // the ducked track's clips are summed first, both sidechain inputs padded (finite, 2 s past the end)
+      expect(parts).toContain('[a0][a1]amix=inputs=2:normalize=0:dropout_transition=0,apad=whole_len=288000[dkin0]');
+      expect(parts).toContain('[dks0]apad=whole_len=288000[dksc0]');
+      const sc = parts.find((p: string) => p.startsWith('[dkin0][dksc0]sidechaincompress='))!;
+      expect(sc).toMatch(/threshold=0\.002:ratio=20:attack=20\.00:release=400\.00:.*mix=0\.7992\[dk0\]$/);
+      const master = parts.find((p: string) => p.endsWith('[aout]'))!;
+      expect(master.startsWith('[dkey][dk0]amix=inputs=2:normalize=0:dropout_transition=0,')).toBe(true);
+      expect(master).toContain('apad=whole_len=192000,atrim=0:4.0000[aout]');
+      expect(finiteApads(g)).toBe(true);
+    });
+
+    it('ducks after the track fx bus, uses attack/release, and sums several keys', () => {
+      const clips = [...base().audioClips, clip('/m/d.wav', 0, { trackId: 'A3' })];
+      const g = graph(buildArgs(base({
+        audioClips: clips,
+        trackFx: { A1: { eqLow: 3, eqMid: 0, eqHigh: 0, comp: 0 } },
+        trackDuck: { A1: { amount: 20, attack: 0.1, release: 1 } },
+      })));
+      const parts = g.split(';');
+      expect(parts).toContain('[a0][a1]amix=inputs=2:normalize=0:dropout_transition=0,bass=g=3.00:f=120[t0]');
+      expect(parts).toContain('[a2][a3]amix=inputs=2:normalize=0:dropout_transition=0,asplit=2[dkey][dks0]');
+      expect(parts).toContain('[t0]apad=whole_len=288000[dkin0]');
+      expect(g).toMatch(/\[dkin0\]\[dksc0\]sidechaincompress=[^;]*attack=100\.00:release=1000\.00:[^;]*mix=0\.9606\[dk0\]/);
+      expect(finiteApads(g)).toBe(true);
+    });
+
+    it('gives every ducked track its own sidechain copy and amount', () => {
+      const clips = [...base().audioClips, clip('/m/d.wav', 0, { trackId: 'A3' })];
+      const args = buildArgs(base({ codec: 'wav', outPath: '/tmp/o.wav', audioClips: clips, trackDuck: { A1: { amount: 12 }, A3: { amount: 6 } } }));
+      const g = graph(args);
+      expect(g).toContain('[a2]asplit=3[dkey][dks0][dks1]');
+      expect(g).toContain('[a0][a1]amix=inputs=2:normalize=0:dropout_transition=0,apad=whole_len=288000[dkin0]');
+      expect(g).toContain('[a3]apad=whole_len=288000[dkin1]');
+      expect(g).toMatch(/\[dkin1\]\[dksc1\]sidechaincompress=[^;]*mix=0\.5324\[dk1\]/);
+      expect(g).toMatch(/\[dkey\]\[dk0\]\[dk1\]amix=inputs=3/);
+      expect(finiteApads(g)).toBe(true);
+      expect(args.slice(args.indexOf('-map'))).toEqual(['-map', '[aout]', '-c:a', 'pcm_s24le', '-ar', '48000', '-t', '4.0000', '/tmp/o.wav']);
+    });
+  });
 });
 

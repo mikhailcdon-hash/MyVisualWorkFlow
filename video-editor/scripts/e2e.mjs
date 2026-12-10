@@ -15,6 +15,8 @@ const page = await app.firstWindow();
 const errors = [];
 page.on('console', (m) => { if (m.type() === 'error' || m.text().includes('[MyVideo]')) errors.push(m.text()); });
 page.on('pageerror', (e) => errors.push(String(e)));
+// print new console errors right after the step that caused them
+{ const log0 = console.log; let seen = 0; console.log = (...a) => { log0(...a); if (errors.length > seen) { log0('  !! console errors during this step:', errors.slice(seen).join(' | ').slice(0, 400)); seen = errors.length; } }; }
 await page.setViewportSize?.({ width: 1600, height: 980 });
 await page.waitForFunction(() => !!window.__myvideo);
 const shot = (n) => page.screenshot({ path: path.join(outDir, n + '.png') });
@@ -359,5 +361,97 @@ const m23 = await Promise.race([page.evaluate(async (o) => {
 }, path.join(outDir, 'ramp.mp4')), sleep(90000).then(() => null)]);
 if (!m23) { console.log('m23 TIMEOUT', JSON.stringify(await page.evaluate(() => ({ prog: window.__m23prog, info: window.__m23info })))); await page.evaluate(() => { window.__m23sig.cancelled = true; }); }
 console.log('m23 ramp before', before23, 'after', JSON.stringify(m23));
+
+// ---- M24 / M25: generated extra media (green screen, scene cuts + silence) ----
+{
+  const { execFileSync } = await import('child_process');
+  const ff = path.join(process.cwd(), 'node_modules/ffmpeg-static/ffmpeg');
+  const extra = path.join(outDir, 'extra'); fs.mkdirSync(extra, { recursive: true });
+  const gs = path.join(extra, 'greenscreen.mp4'), sc = path.join(extra, 'scenes.mp4');
+  execFileSync(ff, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=0x00ff00:s=640x360:d=3:r=30', '-vf', 'drawbox=x=220:y=110:w=200:h=140:color=white:t=fill', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', gs]);
+  execFileSync(ff, ['-y', '-v', 'error', '-f', 'lavfi', '-i', 'color=c=red:s=320x180:d=1.5:r=30', '-f', 'lavfi', '-i', 'color=c=blue:s=320x180:d=1.5:r=30', '-f', 'lavfi', '-i', 'testsrc=s=320x180:d=1.5:r=30',
+    '-f', 'lavfi', '-i', 'aevalsrc=if(between(t\\,1.6\\,2.9)\\,0\\,0.5*sin(2*PI*440*t)):s=48000:d=4.5', '-filter_complex', '[0:v][1:v][2:v]concat=n=3:v=1:a=0[v]', '-map', '[v]', '-map', '3:a', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', sc]);
+  const px = (png, x, y) => [...execFileSync(ff, ['-v', 'error', '-i', png, '-vf', `crop=1:1:${x}:${y},format=rgb24`, '-f', 'rawvideo', '-'])];
+  await page.evaluate((f) => { const s = window.__myvideo.useStore.getState(); s.newProject(); window.__myvideo.useStore.getState().importPaths(f); }, [path.join(mediaDir, 'clipA.mp4'), path.join(mediaDir, 'music.wav'), gs, sc]);
+  await page.waitForFunction(() => { const m = window.__myvideo.useStore.getState().project.media; return m.length === 4 && m.every((x) => x.status === 'ready' || x.status === 'error'); }, null, { timeout: 120000 });
+  // M24 keyer: clipA on V1, green screen on V2 above it, key it with the Inspector's Green preset
+  await page.evaluate(() => {
+    const s = window.__myvideo.useStore.getState(); const p = s.project; const by = (n) => p.media.find((m) => m.name === n).id;
+    const v1 = p.tracks.find((t) => t.name === 'V1').id, v2 = p.tracks.find((t) => t.name === 'V2').id;
+    s.addMediaToTimeline(by('clipA.mp4'), { trackId: v1, time: 0 });
+    window.__myvideo.useStore.getState().addMediaToTimeline(by('greenscreen.mp4'), { trackId: v2, time: 0 });
+    const g = window.__myvideo.useStore.getState().project.clips.find((c) => c.name === 'greenscreen.mp4' && c.trackId === v2);
+    window.__myvideo.useStore.getState().set({ page: 'edit', viewerMode: 'timeline', selection: [g.id], playhead: 1 }); window.__gs = g.id;
+  });
+  await sleep(800);
+  const k0 = path.join(outDir, 'key-before.png'), k1 = path.join(outDir, 'key-after.png'), k2 = path.join(outDir, 'fx.png');
+  await page.evaluate((o) => window.__myvideo.exportStill(o), k0);
+  await page.locator('.section-head').filter({ hasText: 'Keyer' }).click();
+  await page.locator('.section-body button', { hasText: /^Green$/ }).first().click();
+  await sleep(800);
+  await shot('20-keyer');
+  await page.evaluate((o) => window.__myvideo.exportStill(o), k1);
+  const keyed = await page.evaluate(() => window.__myvideo.useStore.getState().project.clips.find((c) => c.id === window.__gs).keyer);
+  const before = px(k0, 100, 100), after = px(k1, 100, 100), box = px(k1, 960, 540);
+  console.log('m24 keyer', JSON.stringify(keyed), 'corner before', before, 'after', after, 'box', box, (before[1] > 200 && before[0] < 60 && after[0] > 230 && after[1] < 40 && box[0] > 200) ? 'KEY OK' : 'KEY FAIL');
+  await page.evaluate(() => window.__myvideo.useStore.getState().updateClip(window.__gs, { vfx: { glow: 0.6, pixelate: 24, aberration: 0.5, mirror: 'h' } }));
+  await sleep(500);
+  await page.evaluate((o) => window.__myvideo.exportStill(o), k2);
+  console.log('m24 fx still', fs.existsSync(k2) ? fs.statSync(k2).size : 'missing');
+  // M25 scene cuts via the real context menu, then remove silences
+  await page.evaluate(() => {
+    const s = window.__myvideo.useStore.getState(); const p = s.project; const v1 = p.tracks.find((t) => t.name === 'V1').id;
+    s.addMediaToTimeline(p.media.find((m) => m.name === 'scenes.mp4').id, { trackId: v1, time: 12 });
+    const c = window.__myvideo.useStore.getState().project.clips.find((x) => x.name === 'scenes.mp4' && x.trackId === v1);
+    window.__sc = c.id; window.__myvideo.useStore.getState().set({ selection: [c.id], playhead: 12.5 });
+  });
+  await sleep(500);
+  const scId = await page.evaluate(() => window.__sc);
+  await page.locator(`[data-clip="${scId}"]`).click({ button: 'right' });
+  await page.locator('.ctx-menu .menu-item', { hasText: 'Detect Scene Cuts' }).click();
+  await page.waitForFunction(() => window.__myvideo.useStore.getState().project.clips.filter((x) => x.name.startsWith('scenes') && x.kind === 'media').length > 2, null, { timeout: 60000 }).catch(() => {});
+  const cuts = await page.evaluate(() => window.__myvideo.useStore.getState().project.clips.filter((x) => x.name.startsWith('scenes')).map((x) => `${x.kind === 'media' ? '' : x.kind}${x.start.toFixed(2)}+${x.duration.toFixed(2)}`).sort().join(' '));
+  console.log('m25 scene cuts', cuts);
+  await page.evaluate(() => window.__myvideo.useStore.getState().undo());
+  const dur0 = await page.evaluate(() => { const p = window.__myvideo.useStore.getState().project; return Math.max(...p.clips.map((c) => c.start + c.duration)); });
+  await page.evaluate(() => window.__myvideo.removeSilences(window.__sc));
+  await sleep(500);
+  const dur1 = await page.evaluate(() => { const p = window.__myvideo.useStore.getState().project; return Math.max(...p.clips.map((c) => c.start + c.duration)); });
+  console.log('m25 remove silences: end', dur0.toFixed(2), '->', dur1.toFixed(2));
+  // Close all gaps on V1 (gap between clipA and scenes) via the track header menu
+  await page.evaluate(() => window.__myvideo.useStore.getState().closeAllGaps(window.__myvideo.useStore.getState().project.tracks.find((t) => t.name === 'V1').id));
+  const v1after = await page.evaluate(() => { const p = window.__myvideo.useStore.getState().project; const v1 = p.tracks.find((t) => t.name === 'V1').id; return p.clips.filter((c) => c.trackId === v1).sort((a, b) => a.start - b.start).map((c) => `${c.name}@${c.start.toFixed(2)}+${c.duration.toFixed(2)}`).join(' | '); });
+  console.log('m25 close gaps V1:', v1after);
+  // Auto-duck: music on A2 ducks under the clips' own audio on A1; audio-only export must finish
+  await page.evaluate(() => {
+    const s = window.__myvideo.useStore.getState(); const p = s.project; const a2 = p.tracks.find((t) => t.name === 'A2').id;
+    s.addMediaToTimeline(p.media.find((m) => m.name === 'music.wav').id, { trackId: a2, time: 0 });
+    s.commit((q) => ({ ...q, tracks: q.tracks.map((t) => (t.id === a2 ? { ...t, duck: { amount: 12 } } : t)) }));
+  });
+  const duck = await Promise.race([page.evaluate(async (o) => {
+    const M = window.__myvideo; const p = M.useStore.getState().project;
+    try { await M.exportProject(p, { outPath: o, height: 360, codec: 'wav', quality: 'low', rangeStart: 0, rangeEnd: 8 }, () => {}, { cancelled: false }); } catch (e) { return 'err ' + e.message; }
+    return 'ok';
+  }, path.join(outDir, 'duck.wav')), sleep(90000).then(() => 'TIMEOUT')]);
+  console.log('m25 duck export', duck, fs.existsSync(path.join(outDir, 'duck.wav')) ? fs.statSync(path.join(outDir, 'duck.wav')).size : 'missing');
+  await page.evaluate(() => window.__myvideo.useStore.getState().set({ page: 'audio' }));
+  await sleep(800);
+  await shot('21-audio-duck');
+  await page.evaluate(() => window.__myvideo.useStore.getState().set({ page: 'edit' }));
+}
+
+// ---- M26: social version (9:16) with smart reframe, then back to the original timeline ----
+{
+  const tl0 = await page.evaluate(() => window.__myvideo.useStore.getState().project.activeTimelineId);
+  await page.evaluate(() => window.__myvideo.useStore.getState().set({ playhead: 2 }));
+  const stats = await Promise.race([page.evaluate(() => window.__myvideo.createSocialVersion('9:16')), sleep(90000).then(() => 'TIMEOUT')]);
+  await sleep(800);
+  const sv = await page.evaluate(() => { const p = window.__myvideo.useStore.getState().project; const v = p.clips.filter((c) => c.kind === 'media' && p.tracks.find((t) => t.id === c.trackId).kind === 'video'); return { size: `${p.width}x${p.height}`, name: p.activeTimelineName, scales: v.map((c) => +c.transform.scale.toFixed(2)), xs: v.map((c) => Math.round(c.transform.x)), keys: v.map((c) => (c.keyframes?.x || []).length) }; });
+  console.log('m26 social', JSON.stringify(stats), JSON.stringify(sv));
+  await shot('22-social-9x16');
+  await page.evaluate((id) => { const s = window.__myvideo.useStore.getState(); s.switchTimeline(id || s.project.timelines.find((t) => t.name === 'Timeline 1').id); }, tl0);
+  await sleep(500);
+  console.log('m26 back to original size', await page.evaluate(() => { const p = window.__myvideo.useStore.getState().project; return `${p.width}x${p.height}`; }));
+}
 console.log('console errors:', errors.length ? errors.slice(0, 10).join('\n') : 'none');
 await app.close();

@@ -229,4 +229,182 @@ async function stabilizeRange(cacheDir, file, start, dur, hasAudio, strength) {
   return out;
 }
 
-module.exports = { grabFrame, reverseRange, stabilizeRange, probe, thumbnails, waveform, makeProxy, makeOptimized, optimizedArgs, optimizedOptions, deleteOptimized, run };
+// ---------- smart edit analysis (scene cuts, silences) ----------
+
+/** "time=HH:MM:SS.xx" from ffmpeg -stats output, in seconds (null when absent). */
+function statsTime(s) {
+  const all = String(s).match(/time=(\d+):(\d+):(\d+(?:\.\d+)?)/g);
+  if (!all) return null;
+  const m = /time=(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(all[all.length - 1]);
+  return +m[1] * 3600 + +m[2] * 60 + +m[3];
+}
+
+/** Shot-change times (seconds from the analysed range's start) from select+showinfo stderr. */
+function parseSceneTimes(stderr) {
+  const out = [];
+  for (const line of String(stderr).split(/[\r\n]+/)) {
+    if (!/showinfo/.test(line)) continue;
+    const m = /pts_time:\s*(-?\d+(?:\.\d+)?(?:e[-+]?\d+)?)/i.exec(line);
+    if (m && Number.isFinite(+m[1])) out.push(+m[1]);
+  }
+  return [...new Set(out)].sort((a, b) => a - b);
+}
+
+/** Silent ranges [{start, end}] (seconds from the analysed range's start) from silencedetect stderr.
+ *  A silence still running at the end of the range ends at `dur`. */
+function parseSilences(stderr, dur) {
+  const out = [];
+  let open = null;
+  const re = /silence_(start|end):\s*(-?\d+(?:\.\d+)?)/g;
+  let m;
+  while ((m = re.exec(String(stderr)))) {
+    const v = Math.max(0, +m[2]);
+    if (m[1] === 'start') open = v;
+    else { out.push({ start: open ?? 0, end: v }); open = null; }
+  }
+  if (open != null && (dur == null || open < dur)) out.push({ start: open, end: dur ?? open });
+  return out.filter((r) => r.end > r.start);
+}
+
+function runAnalysis(args, dur, onProgress) {
+  let log = '';
+  return run(ffmpegPath, args, {
+    onStderr: (s) => {
+      log += s;
+      if (log.length > 4000000) log = log.slice(-2000000);
+      const t = statsTime(s);
+      if (t != null && onProgress && dur > 0) onProgress(Math.min(1, t / dur));
+    },
+  }).then(() => log);
+}
+
+/** Shot changes inside [start, start+dur] of a file's video (downscaled decode, scene score > threshold). */
+async function detectScenes(file, start, dur, threshold = 0.3, onProgress) {
+  const thr = Math.min(0.95, Math.max(0.05, Number(threshold) || 0.3));
+  const log = await runAnalysis([
+    '-hide_banner', '-nostdin', '-v', 'info', '-stats', '-ss', Math.max(0, start).toFixed(4), '-t', Math.max(0.01, dur).toFixed(4), '-i', file,
+    '-map', '0:v:0', '-an', '-sn', '-dn', '-vf', `scale=192:-2,select='gt(scene,${thr.toFixed(3)})',showinfo`, '-f', 'null', '-',
+  ], dur, onProgress);
+  return parseSceneTimes(log).filter((t) => t > 0 && t < dur);
+}
+
+/** Silent ranges inside [start, start+dur] of a file's first audio stream (below noiseDb for at least minDur seconds). */
+async function detectSilence(file, start, dur, noiseDb = -40, minDur = 0.5, onProgress) {
+  const db = Math.min(-10, Math.max(-90, Number(noiseDb) || -40));
+  const d = Math.min(10, Math.max(0.05, Number(minDur) || 0.5));
+  const log = await runAnalysis([
+    '-hide_banner', '-nostdin', '-v', 'info', '-stats', '-ss', Math.max(0, start).toFixed(4), '-t', Math.max(0.01, dur).toFixed(4), '-i', file,
+    '-map', '0:a:0', '-vn', '-sn', '-dn', '-af', `silencedetect=noise=${db}dB:d=${d}`, '-f', 'null', '-',
+  ], dur, onProgress);
+  return parseSilences(log, dur).map((r) => ({ start: r.start, end: Math.min(dur, r.end) })).filter((r) => r.end > r.start);
+}
+
+// ---------- smart reframe analysis (social versions) ----------
+// The used range of a clip is decoded as small grayscale frames (rawvideo on
+// stdout) and each frame gives a "point of interest": the centroid of a saliency
+// map that combines motion (difference to the previous sample) and detail
+// (gradient energy), weighted slightly towards the centre. Smoothing over time
+// and turning the path into keyframes happens in the renderer (src/reframe.ts).
+
+/**
+ * Point of interest of one grayscale frame (w×h bytes), as normalized
+ * coordinates 0..1, plus `w`: how much salient energy there was (0 = flat frame,
+ * the point is then just the centre). `prev` (same size) adds motion.
+ */
+function saliencyPoint(cur, prev, w, h, opts = {}) {
+  const motionWeight = opts.motionWeight ?? 2;
+  const sigma = opts.centerSigma ?? 0.6; // centre bias (gaussian, in frame units)
+  const b = w > 8 && h > 8 ? 2 : 1; // skip the border (letterbox edges, scaler ringing)
+  const n = (w - 2 * b) * (h - 2 * b);
+  if (n <= 0) return { x: 0.5, y: 0.5, w: 0 };
+  const grad = new Float32Array(n), mot = new Float32Array(n);
+  let gSum = 0, mSum = 0, k = 0;
+  for (let y = b; y < h - b; y++) {
+    const row = y * w;
+    for (let x = b; x < w - b; x++, k++) {
+      const i = row + x;
+      const g = Math.abs(cur[i + 1] - cur[i - 1]) + Math.abs(cur[i + w] - cur[i - w]);
+      grad[k] = g; gSum += g;
+      if (prev) { const m = Math.abs(cur[i] - prev[i]); mot[k] = m; mSum += m; }
+    }
+  }
+  const gMean = gSum / n, mMean = mSum / n;
+  // each cue normalized by its own mean energy; tiny means (noise) count as nothing
+  const gNorm = gMean > 0.5 ? 1 / gMean : 0;
+  const mNorm = mMean > 0.25 ? motionWeight / mMean : 0;
+  if (!gNorm && !mNorm) return { x: 0.5, y: 0.5, w: 0 };
+  const sal = new Float32Array(n);
+  let sMean = 0;
+  for (let j = 0; j < n; j++) { const v = grad[j] * gNorm + mot[j] * mNorm; sal[j] = v; sMean += v; }
+  sMean /= n;
+  // only clearly-above-average areas count, squared so strong areas dominate
+  let sx = 0, sy = 0, sw = 0;
+  const s2 = 2 * sigma * sigma;
+  k = 0;
+  for (let y = b; y < h - b; y++) {
+    const fy = (y + 0.5) / h, dy = fy - 0.5;
+    for (let x = b; x < w - b; x++, k++) {
+      const e = sal[k] - sMean;
+      if (e <= 0) continue;
+      const fx = (x + 0.5) / w, dx = fx - 0.5;
+      const wt = e * e * Math.exp(-(dx * dx + dy * dy) / s2);
+      sx += fx * wt; sy += fy * wt; sw += wt;
+    }
+  }
+  if (!(sw > 0)) return { x: 0.5, y: 0.5, w: 0 };
+  return { x: sx / sw, y: sy / sw, w: sw / n };
+}
+
+/** Points of interest of consecutive w×h gray frames in `buf` (`fps` samples per second; t = seconds from the first). */
+function saliencyTrack(buf, w, h, fps) {
+  const size = w * h;
+  const count = Math.floor(buf.length / size);
+  const out = [];
+  let prev = null;
+  for (let i = 0; i < count; i++) {
+    const cur = buf.subarray(i * size, (i + 1) * size);
+    const p = saliencyPoint(cur, prev, w, h);
+    out.push({ t: i / fps, x: p.x, y: p.y, w: p.w });
+    prev = cur;
+  }
+  return out;
+}
+
+/** Analysis frame size: `sampleW` wide (even), height from the display aspect (even, 8..320). */
+function reframeSampleSize(srcW, srcH, sampleW = 160) {
+  const w = Math.max(16, Math.round(sampleW / 2) * 2);
+  const aspect = srcW > 0 && srcH > 0 ? srcH / srcW : 9 / 16;
+  const h = Math.max(8, Math.min(320, Math.round((w * aspect) / 2) * 2));
+  return { w, h };
+}
+
+/**
+ * Smart reframe analysis of [start, start+dur] of a file (an image: its one
+ * frame). Returns the sample size and per-sample points of interest
+ * { t (seconds from start), x, y (0..1 of the source frame), w (saliency energy) }.
+ */
+async function analyzeReframe(file, start, dur, opts = {}, onProgress) {
+  let srcW = Number(opts.width) || 0, srcH = Number(opts.height) || 0;
+  if (!srcW || !srcH) { const info = await probe(file); srcW = info.width; srcH = info.height; }
+  const { w, h } = reframeSampleSize(srcW, srcH, opts.sampleW);
+  const image = !!opts.image || IMAGE_EXT.has(path.extname(file).toLowerCase());
+  const d = Math.max(0.05, Number(dur) || 0);
+  // ~3 samples a second, fewer for long ranges (at most ~600 samples)
+  const fps = Math.min(4, Math.max(0.25, Number(opts.fps) || Math.min(3, 600 / d)));
+  const scale = `scale=${w}:${h}:flags=area,format=gray`;
+  const args = image
+    ? ['-hide_banner', '-nostdin', '-v', 'error', '-i', file, '-map', '0:v:0', '-frames:v', '1', '-vf', scale, '-f', 'rawvideo', '-pix_fmt', 'gray', '-']
+    : ['-hide_banner', '-nostdin', '-v', 'error', '-stats', '-ss', Math.max(0, Number(start) || 0).toFixed(4), '-t', d.toFixed(4), '-i', file,
+      '-map', '0:v:0', '-an', '-sn', '-dn', '-vf', `fps=${fps.toFixed(4)},${scale}`, '-f', 'rawvideo', '-pix_fmt', 'gray', '-'];
+  const buf = await run(ffmpegPath, args, {
+    onStderr: (s) => {
+      const t = statsTime(s);
+      if (t != null && onProgress && !image) onProgress(Math.min(1, t / d));
+    },
+  });
+  if (onProgress) onProgress(1);
+  return { w, h, fps: image ? 0 : fps, samples: saliencyTrack(buf, w, h, image ? 1 : fps) };
+}
+
+module.exports = { analyzeReframe, saliencyPoint, saliencyTrack, reframeSampleSize, grabFrame, reverseRange, stabilizeRange, probe, thumbnails, waveform, makeProxy, makeOptimized, optimizedArgs, optimizedOptions, deleteOptimized, run,
+  detectScenes, detectSilence, parseSceneTimes, parseSilences, statsTime };

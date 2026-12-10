@@ -7,6 +7,7 @@ import {
   snapFrame, splitClip, trimToPlayhead, uid, gapAt, trackClips,
 } from './model';
 import { canDeleteOptimized, canGenerateOptimized, carryMediaState, patchNodeGrade } from './model';
+import { closeAllGaps as closeAllGapsIn } from './model';
 import {
   activeTimeline, addTimeline, deleteTimelineIn, duplicateTimelineIn, listTimelines, removeMediaEverywhere, renameTimelineIn,
   switchToTimeline, timelineView,
@@ -14,6 +15,8 @@ import {
 import type { TimelineView } from './model';
 import { api } from './api';
 import type { OptimizeOptions } from './api';
+import { makeSocialVersionIn } from './reframe';
+import type { ReframeAnalysis, SocialPresetId, SocialStats } from './reframe';
 
 export interface Toast { id: string; text: string; kind: 'info' | 'error' | 'success' }
 
@@ -106,6 +109,8 @@ interface State {
   setTransition: (clipId: string, tr: Transition | undefined) => void;
   duplicateClips: (ids: string[]) => void;
   closeGap: (trackId: string, t: number) => void;
+  /** Close every gap on a track (ripple left; linked clips follow; never collides or breaks sync with locked tracks). */
+  closeAllGaps: (trackId: string) => void;
   linkToggle: (ids: string[]) => void;
   selectClip: (id: string, additive: boolean) => void;
   selectAllAfter: (t: number) => void;
@@ -121,6 +126,13 @@ interface State {
   renameTimeline: (id: string, name: string) => void;
   deleteTimeline: (id: string) => void;
   switchTimeline: (id: string) => void;
+  /**
+   * Social version of the active timeline (one undo step): a copy at the preset's
+   * size, made active, with visual clips zoomed to cover and placed on their
+   * subject. `analyses` (clip id of the active timeline → smart reframe analysis)
+   * comes from src/socialVersion.ts; without it clips are centred. Keeps the playhead.
+   */
+  makeSocialVersion: (preset: SocialPresetId, analyses?: Map<string, ReframeAnalysis>) => SocialStats | null;
 
   // markers
   addMarker: (t: number) => void;
@@ -563,6 +575,18 @@ export const useStore = create<State>((set, get) => ({
     if (locked.has(trackId)) return;
     get().commit((proj) => ({ ...proj, clips: rippleRemove(proj.clips, [{ trackId, from: g.end, amount: g.end - g.start }], locked) }));
   },
+  closeAllGaps: (trackId) => {
+    const s = get();
+    const p = s.project;
+    const track = p.tracks.find((x) => x.id === trackId);
+    if (!track) return;
+    if (track.locked) { s.toast(`${track.name} is locked`); return; }
+    const locked = new Set(p.tracks.filter((x) => x.locked).map((x) => x.id));
+    const r = closeAllGapsIn(p.clips, trackId, locked);
+    if (!r.closed) { s.toast(`No gaps to close on ${track.name}`); return; }
+    s.commit((proj) => ({ ...proj, clips: closeAllGapsIn(proj.clips, trackId, locked).clips }));
+    s.toast(`Closed ${r.closed} gap${r.closed === 1 ? '' : 's'} on ${track.name} (${r.removed.toFixed(2)}s)`, 'success');
+  },
   linkToggle: (ids) => {
     const p = get().project;
     const sel = p.clips.filter((c) => ids.includes(c.id));
@@ -615,6 +639,16 @@ export const useStore = create<State>((set, get) => ({
     if (id === activeTimeline(p).id || !p.timelines?.some((t) => t.id === id)) return;
     timelineCommit((q, view) => switchToTimeline(q, id, view), timelineView(p, id));
   },
+  makeSocialVersion: (preset, analyses) => {
+    const s = get();
+    let stats: SocialStats | null = null;
+    timelineCommit((p, view) => {
+      const r = makeSocialVersionIn(p, preset, analyses, view);
+      stats = r.stats;
+      return r.project;
+    }, { playhead: s.playhead, inPoint: s.inPoint, outPoint: s.outPoint });
+    return stats;
+  },
 
   addMarker: (t) => get().commit((p) => ({ ...p, markers: [...p.markers, { id: uid(), time: snapFrame(t, p.fps), color: '#4aa8ff', note: '' }] })),
   updateMarker: (id, patch) => get().commit((p) => ({ ...p, markers: p.markers.map((m) => (m.id === id ? { ...m, ...patch } : m)) })),
@@ -627,3 +661,8 @@ export const useStore = create<State>((set, get) => ({
 }));
 
 export { defaultGrade, trackClips };
+
+/**
+ * Auto-duck settings for an export, by track id, for the tracks its audio clips
+ * use (the active timeline's tracks win over stored timelines with the same id).
+ */

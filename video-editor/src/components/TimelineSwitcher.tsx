@@ -4,9 +4,12 @@
 // doesn't need to know about the others.
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../store';
-import { DEFAULT_TIMELINE_NAME, formatTC, listTimelines } from '../model';
+import { DEFAULT_TIMELINE_NAME, activeTimeline, formatTC, listTimelines } from '../model';
 import type { TimelineInfo } from '../model';
 import { Icon } from './ui';
+import { SOCIAL_PRESETS } from '../reframe';
+import type { SocialPresetId } from '../reframe';
+import { createSocialVersion } from '../socialVersion';
 
 /** All timelines, recomputed only when timeline-related project fields change. */
 function useTimelines(): TimelineInfo[] {
@@ -16,10 +19,23 @@ function useTimelines(): TimelineInfo[] {
   const created = useStore((s) => s.project.activeTimelineCreated);
   const clips = useStore((s) => s.project.clips);
   const tracks = useStore((s) => s.project.tracks);
-  return useMemo(() => listTimelines(useStore.getState().project), [timelines, id, name, created, clips, tracks]);
+  const width = useStore((s) => s.project.width);
+  const height = useStore((s) => s.project.height);
+  return useMemo(() => listTimelines(useStore.getState().project), [timelines, id, name, created, clips, tracks, width, height]);
 }
 
-const tlInfo = (t: TimelineInfo, fps: number) => `${formatTC(t.duration, fps)} · ${t.clipCount} clip${t.clipCount === 1 ? '' : 's'}`;
+/** Frame sizes are shown once the project's timelines don't all share one. */
+const mixedSizes = (list: TimelineInfo[]) => list.some((t) => t.width !== list[0].width || t.height !== list[0].height);
+
+const tlInfo = (t: TimelineInfo, fps: number, size = false) =>
+  `${formatTC(t.duration, fps)} · ${t.clipCount} clip${t.clipCount === 1 ? '' : 's'}${size ? ` · ${t.width}×${t.height}` : ''}`;
+
+/** Make a social version of timeline `id` (opened first when it isn't the active one). */
+function socialVersionOf(id: string, preset: SocialPresetId) {
+  const s = useStore.getState();
+  if (id !== activeTimeline(s.project).id) s.switchTimeline(id);
+  void createSocialVersion(preset);
+}
 
 function deleteWithToast(t: TimelineInfo) {
   const s = useStore.getState();
@@ -99,6 +115,7 @@ function TimelineDropdown({ x, y, onClose }: { x: number; y: number; onClose: ()
   const s = useStore.getState;
   const active = list.find((t) => t.active)!;
   const act = (fn: () => void) => () => { fn(); onClose(); };
+  const sized = mixedSizes(list);
   return (
     <div ref={box} className="ctx-menu tl-dropdown" style={{ left, top: y }} onPointerDown={(e) => e.stopPropagation()}>
       <div className="tl-dd-head">Timelines</div>
@@ -112,7 +129,7 @@ function TimelineDropdown({ x, y, onClose }: { x: number; y: number; onClose: ()
             {renaming === t.id
               ? <RenameInput initial={t.name} onDone={(n) => { if (n != null) s().renameTimeline(t.id, n); setRenaming(null); }} />
               : <span className="tl-dd-name">{t.name}</span>}
-            <span className="tl-dd-info">{tlInfo(t, fps)}</span>
+            <span className="tl-dd-info">{tlInfo(t, fps, sized)}</span>
           </div>
         ))}
       </div>
@@ -120,6 +137,15 @@ function TimelineDropdown({ x, y, onClose }: { x: number; y: number; onClose: ()
       <div className="menu-item" onClick={act(() => s().newTimeline())}><span>New Timeline</span></div>
       <div className="menu-item" onClick={act(() => s().duplicateTimeline())}><span>Duplicate “{active.name}”</span></div>
       <div className="menu-item" onClick={() => setRenaming(active.id)}><span>Rename…</span></div>
+      <div className="menu-sep" />
+      <div className="tl-dd-head" title="Copies this timeline at a social media size and reframes every video and image on its subject (smart reframe)">Make Social Version</div>
+      {SOCIAL_PRESETS.map((sp) => (
+        <div key={sp.id} className="menu-item" data-social={sp.id} title={`New timeline “${active.name} ${sp.id}” at ${sp.width}×${sp.height}, clips reframed on their subject`}
+          onClick={act(() => { void createSocialVersion(sp.id); })}>
+          <span>{sp.label}</span><span className="menu-hint" style={{ paddingLeft: 16 }}>{sp.width}×{sp.height}</span>
+        </div>
+      ))}
+      <div className="menu-sep" />
       <div className={`menu-item ${list.length <= 1 ? 'disabled' : ''}`} title={list.length <= 1 ? 'A project needs at least one timeline' : undefined}
         onClick={() => { if (list.length > 1) { deleteWithToast(active); onClose(); } }}>
         <span>Delete “{active.name}”</span>
@@ -142,11 +168,13 @@ function TimelineContextMenu({ x, y, t, count, onRename, onClose }: { x: number;
     </div>
   );
   return (
-    <div className="ctx-menu" style={{ left: Math.min(x, window.innerWidth - 220), top: Math.min(y, window.innerHeight - 150) }} onPointerDown={(e) => e.stopPropagation()}>
+    <div className="ctx-menu" style={{ left: Math.min(x, window.innerWidth - 220), top: Math.max(4, Math.min(y, window.innerHeight - 250)) }} onPointerDown={(e) => e.stopPropagation()}>
       {item('Open Timeline', () => s.switchTimeline(t.id), t.active)}
       {item('Rename…', onRename)}
       {item('Duplicate Timeline', () => s.duplicateTimeline(t.id))}
       {item('Delete Timeline', () => deleteWithToast(t), count <= 1)}
+      <div className="menu-sep" />
+      {SOCIAL_PRESETS.map((sp) => <React.Fragment key={sp.id}>{item(`Social Version: ${sp.label}`, () => socialVersionOf(t.id, sp.id))}</React.Fragment>)}
       <div className="menu-sep" />
       {item('New Timeline', () => s.newTimeline())}
     </div>
@@ -163,6 +191,7 @@ export function TimelinesBin({ filter = '' }: { filter?: string }) {
   const [menu, setMenu] = useState<{ x: number; y: number; id: string } | null>(null);
   const f = filter.toLowerCase();
   const shown = f ? list.filter((t) => t.name.toLowerCase().includes(f)) : list;
+  const sized = mixedSizes(list);
   const menuT = menu && list.find((t) => t.id === menu.id);
   return (
     <div className="tl-bin">
@@ -187,7 +216,7 @@ export function TimelinesBin({ filter = '' }: { filter?: string }) {
                 {renaming === t.id
                   ? <RenameInput initial={t.name} onDone={(n) => { if (n != null) useStore.getState().renameTimeline(t.id, n); setRenaming(null); }} />
                   : <span className="tl-bin-name">{t.name}</span>}
-                <span className="tl-bin-info">{tlInfo(t, fps)}</span>
+                <span className="tl-bin-info">{tlInfo(t, fps, sized)}</span>
               </div>
               {t.active && <span className="tl-bin-badge">Open</span>}
             </div>

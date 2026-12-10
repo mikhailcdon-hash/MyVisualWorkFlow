@@ -9,7 +9,9 @@ import { applySpeedRamp, clearRange, clipEnd, defaultGrade, hasSpeedRamp, headSh
 import type { RollPair } from '../model';
 import { mediaUrl } from '../api';
 import { Icon, IconButton, TextField } from './ui';
-import { freezeFrame, reverseClip, stabilizeClip } from '../tools';
+import { canDetectScenes, detectSceneCuts, freezeFrame, removeSilences, reverseClip, silenceSource, stabilizeClip } from '../tools';
+import { gapAt } from '../model';
+import { useJobs } from '../jobs';
 import { TimelineSwitcher } from './TimelineSwitcher';
 
 const HEADER_W = 178;
@@ -61,6 +63,7 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
   const [snapLine, setSnapLine] = useState<number | null>(null);
   const [hoverT, setHoverT] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; clipId: string } | null>(null);
+  const [trackMenu, setTrackMenu] = useState<{ x: number; y: number; trackId: string; t: number | null } | null>(null);
   const [hint, setHint] = useState<{ x: number; y: number; text: string } | null>(null);
   const totalH = rows.length ? rows[rows.length - 1].y + rows[rows.length - 1].h + 40 : 200;
   const duration = projectDuration(p);
@@ -120,6 +123,7 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
   const onPointerDown = (e: React.PointerEvent) => {
     if (e.button === 2) return;
     setMenu(null);
+    setTrackMenu(null);
     const target = e.target as HTMLElement;
     const clipEl = target.closest('[data-clip]') as HTMLElement | null;
     const s = useStore.getState();
@@ -471,7 +475,14 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
   const onContextMenu = (e: React.MouseEvent) => {
     const clipEl = (e.target as HTMLElement).closest('[data-clip]') as HTMLElement | null;
     e.preventDefault();
-    if (!clipEl) return;
+    if (!clipEl) {
+      // empty track area: track menu (close gaps)
+      const row = rowAt(e.clientY);
+      setMenu(null);
+      setTrackMenu(row ? { x: e.clientX, y: e.clientY, trackId: row.track.id, t: tAt(e.clientX) } : null);
+      return;
+    }
+    setTrackMenu(null);
     const id = clipEl.dataset.clip!;
     if (!useStore.getState().selection.includes(id)) useStore.getState().selectClip(id, false);
     setMenu({ x: e.clientX, y: e.clientY, clipId: id });
@@ -493,7 +504,7 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
       <div className="tl-scroll">
         <div className="tl-inner" style={{ height: totalH }}>
           <div className="tl-headers" style={{ width: HEADER_W }}>
-            {rows.map((r) => <TrackHeader key={r.track.id} row={r} />)}
+            {rows.map((r) => <TrackHeader key={r.track.id} row={r} onMenu={(e) => { e.preventDefault(); setMenu(null); setTrackMenu({ x: e.clientX, y: e.clientY, trackId: r.track.id, t: null }); }} />)}
             <div className="tl-add-tracks" style={{ top: totalH - 34 }}>
               <button onClick={() => useStore.getState().addTrack('video')}>+ Video</button>
               <button onClick={() => useStore.getState().addTrack('audio')}>+ Audio</button>
@@ -530,6 +541,7 @@ export default function Timeline({ compact = false }: { compact?: boolean }) {
       </div>
       <HScroll contentW={contentW} viewW={viewW} />
       {menu && <ClipMenu {...menu} onClose={() => setMenu(null)} />}
+      {trackMenu && <TrackMenu {...trackMenu} onClose={() => setTrackMenu(null)} />}
       {hint && <div className="tl-hint" style={{ left: hint.x + 14, top: hint.y - 30 }}>{hint.text}</div>}
     </div>
   );
@@ -814,11 +826,11 @@ function HScroll({ contentW, viewW }: { contentW: number; viewW: number }) {
   );
 }
 
-function TrackHeader({ row }: { row: Row }) {
+function TrackHeader({ row, onMenu }: { row: Row; onMenu: (e: React.MouseEvent) => void }) {
   const t = row.track;
   const up = (patch: Partial<Track>) => useStore.getState().updateTrack(t.id, patch);
   return (
-    <div className={`track-header ${t.kind}`} style={{ top: row.y, height: row.h }}>
+    <div className={`track-header ${t.kind}`} style={{ top: row.y, height: row.h }} onContextMenu={onMenu}>
       <div className="th-name">
         <TextField key={t.id} value={t.name} onCommit={(v) => useStore.getState().updateTrack(t.id, { name: v }, false)} />
       </div>
@@ -862,6 +874,7 @@ function TimelineToolbar({ onFit }: { onFit: () => void }) {
         <button className={`tl-text-btn ${ripple ? 'active' : ''}`} title="When on, Delete closes the gap (Shift+Delete always ripples)" onClick={() => set({ rippleDelete: !ripple })}>Ripple Delete</button>
         <IconButton icon="link" title="Link / unlink selected clips (Cmd+L)" onClick={() => st().linkToggle(sel)} />
         <IconButton icon="marker" title="Add marker (M)" onClick={() => st().addMarker(st().playhead)} />
+        <JobIndicator />
       </div>
       <div className="tl-zoom">
         <button className="tl-text-btn" title="Track height (small / medium / large)" onClick={() => set({ trackSize: ((st().trackSize + 1) % 3) as 0 | 1 | 2 })}>{['S', 'M', 'L'][trackSize]} tracks</button>
@@ -891,7 +904,7 @@ function ClipMenu({ x, y, clipId, onClose }: { x: number; y: number; clipId: str
   );
   const labels = ['#3b6fa8', '#3f8f5f', '#b5485b', '#c29a2b', '#8a5bb5', '#2f9c9c', '#b86b2f', ''];
   return (
-    <div className="ctx-menu" style={{ left: Math.min(x, window.innerWidth - 230), top: Math.min(y, window.innerHeight - 380) }} onPointerDown={(e) => e.stopPropagation()}>
+    <div className="ctx-menu" style={{ left: Math.min(x, window.innerWidth - 230), top: Math.min(y, window.innerHeight - 440) }} onPointerDown={(e) => e.stopPropagation()}>
       {item('Split at Playhead', () => s.splitAt(s.playhead, sel), '⌘B')}
       {item('Delete', () => s.deleteClips(sel, false), '⌫')}
       {item('Ripple Delete', () => s.deleteClips(sel, true), '⇧⌫')}
@@ -906,6 +919,8 @@ function ClipMenu({ x, y, clipId, onClose }: { x: number; y: number; clipId: str
       {item('Freeze Frame at Playhead (2s)', () => freezeFrame(clipId, s.playhead))}
       {c.kind === 'media' && item('Reverse Clip', () => reverseClip(clipId))}
       {c.kind === 'media' && item('Stabilize Clip', () => stabilizeClip(clipId))}
+      {canDetectScenes(s.project, c) && item('Detect Scene Cuts', () => detectSceneCuts(clipId))}
+      {silenceSource(s.project, c) && item('Remove Silences', () => removeSilences(clipId))}
       {item('Speed 50%', () => changeSpeed(sel, 0.5))}
       {item('Speed 100%', () => changeSpeed(sel, 1))}
       {item('Speed 200%', () => changeSpeed(sel, 2))}
@@ -918,6 +933,42 @@ function ClipMenu({ x, y, clipId, onClose }: { x: number; y: number; clipId: str
         ))}
       </div>
     </div>
+  );
+}
+
+/** Context menu of a track (header or empty lane area): close the gap under the cursor / every gap. */
+function TrackMenu({ x, y, trackId, t, onClose }: { x: number; y: number; trackId: string; t: number | null; onClose: () => void }) {
+  const s = useStore.getState();
+  const track = s.project.tracks.find((q) => q.id === trackId);
+  useEffect(() => {
+    const h = () => onClose();
+    window.addEventListener('pointerdown', h);
+    return () => window.removeEventListener('pointerdown', h);
+  }, [onClose]);
+  if (!track) return null;
+  const gap = t != null ? gapAt(s.project, trackId, t) : null;
+  const item = (label: string, fn: () => void, disabled = false) => (
+    <div className={`menu-item${disabled ? ' disabled' : ''}`} style={disabled ? { opacity: 0.45, pointerEvents: 'none' } : undefined}
+      onPointerDown={(e) => { e.stopPropagation(); fn(); onClose(); }}>
+      <span>{label}</span>
+    </div>
+  );
+  return (
+    <div className="ctx-menu" data-track-menu={trackId} style={{ left: Math.min(x, window.innerWidth - 230), top: Math.min(y, window.innerHeight - 120) }} onPointerDown={(e) => e.stopPropagation()}>
+      {gap && item('Close Gap', () => s.closeGap(trackId, t!), track.locked)}
+      {item(`Close All Gaps on ${track.name}`, () => s.closeAllGaps(trackId), track.locked)}
+    </div>
+  );
+}
+
+/** Progress of a running smart-edit analysis (scene cuts / silences). */
+function JobIndicator() {
+  const job = useJobs((s) => s.job);
+  if (!job) return null;
+  return (
+    <span className="tl-job" title={job.label} style={{ fontSize: 11, opacity: 0.85, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: 260, marginLeft: 8 }}>
+      {job.label}… {Math.round(job.progress * 100)}%
+    </span>
   );
 }
 

@@ -66,6 +66,7 @@ export async function exportProject(p: Project, o: ExportOptions, onProgress: (p
     outPath: o.outPath, width: W, height: H, fps, duration, codec: o.codec, quality: o.quality,
     bitrateMbps: o.bitrateMbps, masterVolume: p.masterVolume, audioClips, loudness: o.loudness ?? null,
     trackFx: Object.fromEntries(p.tracks.filter((t) => t.kind === 'audio' && t.fx).map((t) => [t.id, t.fx!])),
+    trackDuck: Object.fromEntries(p.tracks.filter((t) => t.kind === 'audio' && t.duck && t.duck.amount > 0).map((t) => [t.id, t.duck!])),
   });
 
   // audio-only formats: no frames to render, ffmpeg just mixes the audio

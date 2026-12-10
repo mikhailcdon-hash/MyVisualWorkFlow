@@ -759,7 +759,7 @@ export const DEFAULT_TIMELINE_NAME = 'Timeline 1';
 /** Per-timeline view state remembered while a timeline is inactive. */
 export interface TimelineView { playhead?: number; inPoint?: number | null; outPoint?: number | null }
 
-export interface TimelineInfo { id: string; name: string; created: number; active: boolean; clipCount: number; trackCount: number; duration: number }
+export interface TimelineInfo { id: string; name: string; created: number; active: boolean; clipCount: number; trackCount: number; duration: number; width: number; height: number }
 
 /** Id, name and creation time of the active timeline (defaults for older projects). */
 export function activeTimeline(p: Project): { id: string; name: string; created: number } {
@@ -774,8 +774,11 @@ const clipsDuration = (clips: Clip[]) => clips.reduce((d, c) => Math.max(d, clip
 export function listTimelines(p: Project): TimelineInfo[] {
   const a = activeTimeline(p);
   const all: TimelineInfo[] = [
-    { ...a, active: true, clipCount: p.clips.length, trackCount: p.tracks.length, duration: clipsDuration(p.clips) },
-    ...(p.timelines || []).map((t) => ({ id: t.id, name: t.name, created: t.created, active: false, clipCount: t.clips.length, trackCount: t.tracks.length, duration: clipsDuration(t.clips) })),
+    { ...a, active: true, clipCount: p.clips.length, trackCount: p.tracks.length, duration: clipsDuration(p.clips), width: p.width, height: p.height },
+    ...(p.timelines || []).map((t) => ({
+      id: t.id, name: t.name, created: t.created, active: false, clipCount: t.clips.length, trackCount: t.tracks.length, duration: clipsDuration(t.clips),
+      ...(timelineSize(t) || { width: p.width, height: p.height }),
+    })),
   ];
   return all.sort((x, y) => x.created - y.created);
 }
@@ -806,17 +809,26 @@ function nextCreated(p: Project, now: number): number {
 
 function stashActive(p: Project, view?: TimelineView): TimelineData {
   const a = activeTimeline(p);
-  const t: TimelineData = { id: a.id, name: a.name, created: a.created, tracks: p.tracks, clips: p.clips, markers: p.markers };
+  const t: TimelineData = { id: a.id, name: a.name, created: a.created, tracks: p.tracks, clips: p.clips, markers: p.markers, width: p.width, height: p.height };
   if (view?.playhead !== undefined) t.playhead = view.playhead;
   if (view?.inPoint !== undefined) t.inPoint = view.inPoint;
   if (view?.outPoint !== undefined) t.outPoint = view.outPoint;
   return t;
 }
 
+/** A valid stored frame size of a timeline, or null (older projects: use the current size). */
+export function timelineSize(t: Pick<TimelineData, 'width' | 'height'>): { width: number; height: number } | null {
+  const ok = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 16;
+  return ok(t.width) && ok(t.height) ? { width: Math.round(t.width), height: Math.round(t.height) } : null;
+}
+
 function activate(p: Project, rest: TimelineData[], t: TimelineData): Project {
+  // the incoming timeline brings its own frame size (none stored: keep the current one)
+  const size = timelineSize(t);
   return {
     ...p, tracks: t.tracks, clips: t.clips, markers: t.markers, timelines: rest,
     activeTimelineId: t.id, activeTimelineName: t.name, activeTimelineCreated: t.created,
+    ...(size || {}),
   };
 }
 
@@ -832,7 +844,7 @@ export function switchToTimeline(p: Project, id: string, view?: TimelineView): P
 export function addTimeline(p: Project, name?: string, view?: TimelineView, now = Date.now()): Project {
   const t: TimelineData = {
     id: `tl-${uid()}`, name: uniqueTimelineName(p, name?.trim() || nextTimelineName(p)), created: nextCreated(p, now),
-    tracks: newProject().tracks, clips: [], markers: [],
+    tracks: newProject().tracks, clips: [], markers: [], width: p.width, height: p.height,
   };
   return activate(p, [...(p.timelines || []), stashActive(p, view)], t);
 }
@@ -853,14 +865,21 @@ export function cloneTimelineContent(tracks: Track[], clips: Clip[], markers: Ma
   };
 }
 
-/** Duplicate timeline `id` (default: the active one) as "<name> Copy" and make the copy active. */
-export function duplicateTimelineIn(p: Project, id?: string, view?: TimelineView, now = Date.now()): Project {
+/**
+ * Duplicate timeline `id` (default: the active one) as "<name> Copy" (or `opts.name`)
+ * and make the copy active. The copy keeps the source's frame size unless
+ * `opts.width/height` give a new one.
+ */
+export function duplicateTimelineIn(p: Project, id?: string, view?: TimelineView, now = Date.now(), opts: { name?: string; width?: number; height?: number } = {}): Project {
   const a = activeTimeline(p);
-  const src = !id || id === a.id ? { name: a.name, tracks: p.tracks, clips: p.clips, markers: p.markers } : p.timelines?.find((t) => t.id === id);
+  const src: Pick<TimelineData, 'name' | 'tracks' | 'clips' | 'markers' | 'width' | 'height'> | undefined = !id || id === a.id
+    ? { name: a.name, tracks: p.tracks, clips: p.clips, markers: p.markers, width: p.width, height: p.height }
+    : p.timelines?.find((t) => t.id === id);
   if (!src) return p;
+  const size = timelineSize({ width: opts.width, height: opts.height }) || timelineSize(src) || { width: p.width, height: p.height };
   const t: TimelineData = {
-    id: `tl-${uid()}`, name: uniqueTimelineName(p, `${src.name} Copy`), created: nextCreated(p, now),
-    ...cloneTimelineContent(src.tracks, src.clips, src.markers),
+    id: `tl-${uid()}`, name: uniqueTimelineName(p, opts.name?.trim() || `${src.name} Copy`), created: nextCreated(p, now),
+    ...cloneTimelineContent(src.tracks, src.clips, src.markers), ...size,
   };
   return activate(p, [...(p.timelines || []), stashActive(p, view)], t);
 }
@@ -913,7 +932,12 @@ export function sanitizeTimelines(raw: unknown): TimelineData[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   return raw
     .filter((t) => t && typeof t.id === 'string' && Array.isArray(t.tracks) && Array.isArray(t.clips))
-    .map((t, i) => ({ ...t, name: typeof t.name === 'string' && t.name ? t.name : `Timeline ${i + 2}`, created: Number.isFinite(t.created) ? t.created : i + 1, markers: Array.isArray(t.markers) ? t.markers : [] }));
+    .map((t, i) => {
+      const out: TimelineData = { ...t, name: typeof t.name === 'string' && t.name ? t.name : `Timeline ${i + 2}`, created: Number.isFinite(t.created) ? t.created : i + 1, markers: Array.isArray(t.markers) ? t.markers : [] };
+      // a bad stored frame size is dropped (the timeline then uses the current size)
+      if (!timelineSize(out)) { delete out.width; delete out.height; }
+      return out;
+    });
 }
 
 /** History label for a timeline-level change (switch, new, duplicate, rename, delete), or null. */
@@ -924,6 +948,7 @@ export function describeTimelineChange(a: Project, b: Project): string | null {
   if (lb.length > la.length) {
     const added = lb.find((t) => !la.some((x) => x.id === t.id));
     const nm = added?.name ?? tb.name;
+    if (added?.id === tb.id && (a.width !== b.width || a.height !== b.height) && / \d+:\d+( \d+)?$/.test(nm)) return `Social version: ${nm} (${b.width}×${b.height})`;
     return (added && added.clipCount > 0) || / Copy( \d+)?$/.test(nm) ? `Duplicate timeline: ${nm}` : `New timeline: ${nm}`;
   }
   if (lb.length < la.length) {
@@ -1179,4 +1204,166 @@ export function fitToFill(srcIn: number, srcOut: number, tIn: number, tOut: numb
   const srcDur = srcOut - srcIn;
   if (duration < 1 / fps - 1e-6 || srcDur < 1 / fps - 1e-6) return null;
   return { speed: srcDur / duration, duration };
+}
+
+// ---------- smart edit tools (scene cuts, silence removal, close all gaps) ----------
+
+/** A time range in seconds. */
+export interface TimeRange { start: number; end: number }
+
+/** Timeline time at which clip `c` shows source time `src` (seconds into its media). */
+export function timelineTimeOfSource(c: Clip, src: number): number {
+  return c.start + timeForSrcOffset(c, src - c.in);
+}
+
+/** Sorted ranges with overlapping / touching ones merged; empty ranges dropped. */
+export function mergeRanges(ranges: TimeRange[], eps = 1e-6): TimeRange[] {
+  const out: TimeRange[] = [];
+  for (const r of [...ranges].filter((x) => x.end - x.start > eps).sort((a, b) => a.start - b.start)) {
+    const last = out[out.length - 1];
+    if (last && r.start <= last.end + eps) last.end = Math.max(last.end, r.end);
+    else out.push({ start: r.start, end: r.end });
+  }
+  return out;
+}
+
+/**
+ * Timeline times to cut clip `c` at, for shot changes at source times `srcTimes`
+ * (absolute seconds in its media): mapped through the clip's speed, snapped to
+ * frames, kept only inside the clip (at least `minGap` from its edges and from
+ * the previous cut, so flashes don't make one-frame shots), sorted and unique.
+ */
+export function sceneCutTimes(c: Clip, srcTimes: number[], fps: number, minGap = 0.2): number[] {
+  const gap = Math.max(minGap, 1 / fps);
+  const lo = c.start + gap, hi = clipEnd(c) - gap;
+  const out: number[] = [];
+  for (const s of [...srcTimes].sort((a, b) => a - b)) {
+    const t = snapFrame(timelineTimeOfSource(c, s), fps);
+    if (t < lo - 1e-6 || t > hi + 1e-6) continue;
+    if (out.length && t - out[out.length - 1] < gap - 1e-6) continue;
+    out.push(t);
+  }
+  return out;
+}
+
+/**
+ * Split the clips `ids` at every time in `times`, as one edit. Clips that don't
+ * span a time are left alone. At each cut the right pieces of one link group
+ * share a fresh link id (see relinkedId), so every video piece stays linked to
+ * its matching audio piece.
+ */
+export function splitClipsAt(clips: Clip[], ids: Iterable<string>, times: number[]): Clip[] {
+  const target = new Set(ids);
+  let out = clips;
+  for (const t of [...new Set(times)].sort((a, b) => a - b)) {
+    const relink = new Map<string, string>();
+    const next: Clip[] = [];
+    for (const c of out) {
+      const parts = target.has(c.id) ? splitClip(c, t) : null;
+      if (!parts) { next.push(c); continue; }
+      const right = { ...parts[1], linkId: relinkedId(c.linkId, relink) };
+      target.add(right.id);
+      next.push(parts[0], right);
+    }
+    out = next;
+  }
+  return out;
+}
+
+/**
+ * Timeline ranges to remove for the silences found in clip `c`'s audio.
+ * `silences` are relative to `srcStart` (the source time the analysis began at).
+ * Each range is mapped to the timeline, clamped to the clip and shrunk by `pad`
+ * seconds on every side that is inside the clip (so speech keeps a little air;
+ * silence at the clip's head/tail is removed completely), snapped to frames and
+ * dropped when shorter than `minLen`. Overlapping results are merged.
+ */
+export function silenceRanges(c: Clip, silences: TimeRange[], srcStart: number, fps: number, pad = 0.1, minLen = 0.1): TimeRange[] {
+  const cs = c.start, ce = clipEnd(c), frame = 1 / fps;
+  const out: TimeRange[] = [];
+  for (const r of silences) {
+    let a = Math.max(cs, timelineTimeOfSource(c, srcStart + r.start));
+    let b = Math.min(ce, timelineTimeOfSource(c, srcStart + r.end));
+    a = a <= cs + frame ? cs : a + pad;
+    b = b >= ce - frame ? ce : b - pad;
+    a = Math.max(cs, snapFrame(a, fps));
+    b = Math.min(ce, snapFrame(b, fps));
+    if (b - a >= Math.max(minLen, frame) - 1e-6) out.push({ start: a, end: b });
+  }
+  return mergeRanges(out);
+}
+
+/**
+ * Ripple-delete time ranges on every unlocked track of `trackIds`: whatever lies
+ * inside a range is cut out (clips trimmed / split, see clearRange) and everything
+ * after it moves left by the range's length, so all tracks stay in sync. Clips on
+ * `locked` tracks are neither cut nor moved. One edit: split-off right pieces of
+ * linked clips get a shared new link id per range.
+ */
+export function removeTimeRanges(clips: Clip[], trackIds: string[], ranges: TimeRange[], locked: Set<string> = new Set()): Clip[] {
+  const tracks = trackIds.filter((id) => !locked.has(id));
+  const set = new Set(tracks);
+  let out = clips;
+  // last range first, so the earlier ranges keep their timeline positions
+  for (const r of mergeRanges(ranges).reverse()) {
+    const relink = new Map<string, string>();
+    for (const id of tracks) out = clearRange(out, id, r.start, r.end, new Set(), relink);
+    out = rippleShift(out, set, r.end, r.end - r.start);
+  }
+  return out;
+}
+
+/**
+ * How far (≤ amount) the ripple of rippleRemove(clips, [{trackId, from, amount}])
+ * can go without a moved clip (or a linked partner that moves along) running into
+ * a clip that stays, or below 0. 0 when a moved clip is linked to a clip on a
+ * locked track (moving would break their sync).
+ */
+export function rippleRoom(clips: Clip[], trackId: string, from: number, amount: number, locked: Set<string> = new Set()): number {
+  const trial = rippleRemove(clips, [{ trackId, from, amount }], locked);
+  if (trial === clips) return 0;
+  const moved = new Set<string>();
+  trial.forEach((c, i) => { if (c !== clips[i]) moved.add(c.id); });
+  const links = new Set(clips.filter((c) => moved.has(c.id) && c.linkId).map((c) => c.linkId));
+  if (clips.some((c) => locked.has(c.trackId) && c.linkId && links.has(c.linkId))) return 0;
+  let room = amount;
+  for (const m of clips) {
+    if (!moved.has(m.id)) continue;
+    room = Math.min(room, m.start);
+    for (const n of clips) {
+      if (moved.has(n.id) || n.trackId !== m.trackId || n.start >= m.start - 1e-6) continue;
+      room = Math.min(room, m.start - clipEnd(n));
+    }
+  }
+  return Math.max(0, room);
+}
+
+/**
+ * Close every gap on a track (including empty space before its first clip),
+ * left to right, with the ripple rules of rippleRemove (linked partners on
+ * other tracks move along). A gap is closed only as far as it can be without
+ * collisions (see rippleRoom); gaps that can't move at all are skipped.
+ */
+export function closeAllGaps(clips: Clip[], trackId: string, locked: Set<string> = new Set(), eps = 1e-4): { clips: Clip[]; closed: number; removed: number } {
+  let out = clips, closed = 0, removed = 0;
+  if (locked.has(trackId)) return { clips, closed, removed };
+  let cursor = -1; // gaps ending at or before this were handled already
+  for (let guard = 0; guard < 100000; guard++) {
+    const cs = out.filter((c) => c.trackId === trackId).sort((a, b) => a.start - b.start);
+    let prevEnd = 0;
+    let gap: TimeRange | null = null;
+    for (const c of cs) {
+      if (c.start > prevEnd + eps && c.start > cursor + eps) { gap = { start: prevEnd, end: c.start }; break; }
+      prevEnd = Math.max(prevEnd, clipEnd(c));
+    }
+    if (!gap) break;
+    const amount = rippleRoom(out, trackId, gap.end, gap.end - gap.start, locked);
+    if (amount > eps) {
+      out = rippleRemove(out, [{ trackId, from: gap.end, amount }], locked);
+      closed++;
+      removed += amount;
+    }
+    cursor = gap.end - Math.max(0, amount);
+  }
+  return { clips: out, closed, removed };
 }

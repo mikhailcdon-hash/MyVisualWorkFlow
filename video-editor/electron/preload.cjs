@@ -28,6 +28,9 @@ contextBridge.exposeInMainWorld('api', {
   grabFrame: invoke('media:grabFrame'),
   reverseRange: invoke('media:reverse'),
   stabilizeRange: invoke('media:stabilize'),
+  detectScenes: invoke('media:detectScenes'),
+  detectSilence: invoke('media:detectSilence'),
+  analyzeReframe: invoke('media:analyzeReframe'),
   proxy: invoke('media:proxy'),
   optimize: invoke('media:optimize'),
   deleteOptimized: invoke('media:deleteOptimized'),
@@ -43,7 +46,7 @@ contextBridge.exposeInMainWorld('api', {
   confirmClose: invoke('app:confirmClose'),
   pathForFile: (file) => webUtils.getPathForFile(file),
   on: (channel, fn) => {
-    const allowed = ['menu', 'media:proxy-progress', 'app:close-requested'];
+    const allowed = ['menu', 'media:proxy-progress', 'media:analyze-progress', 'app:close-requested'];
     if (!allowed.includes(channel)) return () => {};
     const h = (_e, ...args) => fn(...args);
     ipcRenderer.on(channel, h);

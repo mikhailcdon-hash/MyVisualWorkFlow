@@ -267,6 +267,13 @@ function registerIpc() {
   ipcMain.handle('media:grabFrame', (_e, p, t) => media.grabFrame(cacheDir(), p, t));
   ipcMain.handle('media:stabilize', (_e, p, start, dur, hasAudio, strength) => media.stabilizeRange(cacheDir(), p, start, dur, hasAudio, strength));
   ipcMain.handle('media:reverse', (_e, p, start, dur, hasAudio) => media.reverseRange(cacheDir(), p, start, dur, hasAudio));
+  // smart edit analysis: progress (0..1) arrives on 'media:analyze-progress' with the caller's job id
+  ipcMain.handle('media:detectScenes', (e, id, p, start, dur, threshold) =>
+    media.detectScenes(p, start, dur, threshold, (f) => { if (!e.sender.isDestroyed()) e.sender.send('media:analyze-progress', id, f); }));
+  ipcMain.handle('media:detectSilence', (e, id, p, start, dur, noiseDb, minDur) =>
+    media.detectSilence(p, start, dur, noiseDb, minDur, (f) => { if (!e.sender.isDestroyed()) e.sender.send('media:analyze-progress', id, f); }));
+  ipcMain.handle('media:analyzeReframe', (e, id, p, start, dur, opts) =>
+    media.analyzeReframe(p, start, dur, opts, (f) => { if (!e.sender.isDestroyed()) e.sender.send('media:analyze-progress', id, f); }));
   ipcMain.handle('media:waveform', (_e, p) => media.waveform(cacheDir(), p));
   ipcMain.handle('media:proxy', (e, id, p, duration) =>
     media.makeProxy(cacheDir(), p, duration, (f) => { if (!e.sender.isDestroyed()) e.sender.send('media:proxy-progress', id, f); }));

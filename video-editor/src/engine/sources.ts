@@ -7,6 +7,7 @@ import type { Layer, LayerSource } from './gl';
 import type { VisualItem } from './evaluate';
 import { titleCanvas, hexToRgb } from './titles';
 import { choosePlayablePath, gradeChain } from '../model';
+import { isKeyerActive, isVfxActive } from './keyer';
 
 /** File the preview plays: the proxy / optimized media when allowed (see choosePlayablePath). Export always uses m.path. */
 export function playablePath(m: MediaItem, useProxies: boolean) {
@@ -69,6 +70,9 @@ export function baseLayer(item: VisualItem): Layer {
     circle: item.circle,
     offset: item.offset,
     scaleMul: item.scaleMul,
+    // keyer / stylize pre-pass (only when something is on, so other clips render exactly as before)
+    keyer: isKeyerActive(c.keyer) ? c.keyer : undefined,
+    vfx: isVfxActive(c.vfx) ? c.vfx : undefined,
   };
 }
 

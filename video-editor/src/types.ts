@@ -14,7 +14,12 @@ export interface Track {
   pan: number; // -1 left .. 1 right
   /** Audio track channel-strip effects (Audio page). Undefined = no effect. */
   fx?: TrackFx;
+  /** Auto-duck: lower this track (e.g. music) while other, non-ducked audio tracks have sound. Undefined = off. */
+  duck?: TrackDuck;
 }
+
+/** Auto-ducking settings: how far to lower (dB, positive), and how fast it reacts. */
+export interface TrackDuck { amount: number; attack?: number; release?: number }
 
 /** Per-track audio effects: EQ bands in dB (-12..+12), compressor amount 0..1, 80 Hz high-pass. */
 export interface TrackFx { eqLow: number; eqMid: number; eqHigh: number; comp: number; gate?: number; hpf?: boolean }
@@ -204,7 +209,18 @@ export interface Clip {
   nodes?: GradeNode[];
   /** Bypass every color node of this clip (before/after compare). */
   gradeBypass?: boolean;
+  /** Green/blue screen keyer (makes the key color transparent). Undefined = off. */
+  keyer?: ChromaKey;
+  /** Stylize effects applied to the clip before compositing. Undefined = none. */
+  vfx?: VideoFx;
 }
+
+/** Chroma keyer. color = key color as #rrggbb; tolerance/softness 0..1; spill 0..1 (despill strength); matte = show the alpha matte (black/white) for checking. */
+export interface ChromaKey { enabled: boolean; color: string; tolerance: number; softness: number; spill: number; shrink?: number; matte?: boolean }
+
+/** Stylize effects, all 0 = off. glow 0..1, pixelate = block size in px at 1080p (0..80), aberration 0..1 (color fringe), lensDistort -1..1, posterize 0 or 2..16 levels, mirror 'none' | 'h' | 'v' | 'quad'. */
+export interface VideoFx { glow?: number; glowThreshold?: number; pixelate?: number; aberration?: number; lensDistort?: number; posterize?: number; mirror?: 'none' | 'h' | 'v' | 'quad'; invert?: boolean }
+
 
 /**
  * One serial color node. Each node is a complete grade (wheels, curves, qualifier,
@@ -268,6 +284,9 @@ export interface TimelineData {
   playhead?: number;
   inPoint?: number | null;
   outPoint?: number | null;
+  /** Frame size of this timeline (stored while inactive; the active one's is project.width/height). Absent = the project's size. */
+  width?: number;
+  height?: number;
 }
 
 export type Page = 'edit' | 'color' | 'audio' | 'deliver';

@@ -159,6 +159,10 @@ scripts/e2e.mjs  automated end-to-end test that drives the real app
 - [x] Generate optimized media on demand (right-click in the Media Pool) and a Proxy on/off switch in the viewer
 - [x] Keyboard power tools: nudge (, .), trim start/end to playhead ([ ], Alt = ripple), match frame (F), replace edit (F11), fit to fill (Shift+F11)
 - [x] Speed ramps: smooth slow-mo / speed-up presets per clip (Inspector → Speed ramp), with a speed graph, "ramp" badge, matching preview playback and pitch-kept audio on export
+- [x] Green/blue screen keyer (Inspector → Keyer: Green/Blue presets or pick from the viewer, tolerance, softness, spill, shrink, matte view)
+- [x] Stylize effects: glow, pixelate, color fringe, lens distortion, mirror/kaleidoscope, posterize, invert
+- [x] Smart edit tools (right-click): Detect Scene Cuts, Remove Silences, Close All Gaps; auto-duck music under dialogue (Audio page → Duck)
+- [x] Social versions: one click makes a 9:16 / 1:1 / 4:5 copy of the timeline with smart auto reframe that follows the subject; every timeline keeps its own frame size
 - [x] Fixed a rare export freeze at the very end (the final audio pad now has a fixed length)
 - [x] Reliability pass: export can't hang if FFmpeg fails, cancel always works, atomic project saves, safer undo with media, linked clips stay correctly paired after overwrite/insert, ripple keeps audio in sync, locked tracks are respected
 

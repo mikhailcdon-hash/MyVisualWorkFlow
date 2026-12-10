@@ -2,7 +2,7 @@
 // (channel-strip fx, fader, pan, mute, solo, live peak meter) plus the master bus.
 import React, { useEffect, useRef } from 'react';
 import { useStore } from '../store';
-import type { Track, TrackFx } from '../types';
+import type { Track, TrackDuck, TrackFx } from '../types';
 import { fromDb, toDb } from '../model';
 import { getEngine } from '../engine/preview';
 import type { LoudnessMeter } from '../engine/loudness';
@@ -53,6 +53,7 @@ function Strip({ track: t }: { track: Track }) {
           onDoubleClick={() => active && up({ fx: undefined })}>FX</span>
       </div>
       <StripFx track={t} />
+      <StripDuck track={t} />
       <div className="pan-knob" title="Pan (drag, double-click to center)"
         onDoubleClick={() => up({ pan: 0 })}
         onPointerDown={(e) => {
@@ -106,9 +107,34 @@ function StripFx({ track: t }: { track: Track }) {
   );
 }
 
-/** Small rotary knob: drag up/down (Alt = fine), double-click resets to the neutral value. */
-function MiniKnob({ label, value, min, max, fmt, title, onChange }: { label: string; value: number; min: number; max: number; fmt: (v: number) => string; title: string; onChange: (v: number, live: boolean) => void }) {
-  const zero = Math.max(min, Math.min(max, 0));
+/** Default auto-duck depth (dB) when Duck is switched on. */
+const DUCK_DEFAULT_DB = 12;
+
+/**
+ * Auto-duck: while any other, non-ducked audio track has sound, this track is
+ * lowered by `amount` dB (music under dialogue). Export: FFmpeg sidechaincompress;
+ * preview: an envelope follower in the Web Audio graph.
+ */
+function StripDuck({ track: t }: { track: Track }) {
+  const duck = t.duck;
+  const set = (d: TrackDuck | undefined, live?: boolean) => useStore.getState().updateTrack(t.id, { duck: d }, live);
+  return (
+    <div className="strip-fx strip-duck" data-duck={duck ? 'on' : 'off'}>
+      <div className="fx-row">
+        <button className={`fx-hpf${duck ? ' on' : ''}`} title="Auto-duck: lower this track while the other (non-ducked) audio tracks have sound, e.g. music under dialogue"
+          onClick={() => set(duck ? undefined : { amount: DUCK_DEFAULT_DB })}>Duck</button>
+        {duck ? (
+          <MiniKnob label="Amt" value={duck.amount} min={1} max={30} reset={DUCK_DEFAULT_DB} showValue fmt={(v) => `-${v.toFixed(1)} dB`} title="Duck amount (how far the track is lowered)"
+            onChange={(v, l) => set({ ...duck, amount: Math.round(v * 2) / 2 }, l)} />
+        ) : <div className="mini-knob" style={{ opacity: 0.3, cursor: 'default' }} title="Switch Duck on to set the amount"><div className="mk-dial" /><span>Amt</span></div>}
+      </div>
+    </div>
+  );
+}
+
+/** Small rotary knob: drag up/down (Alt = fine), double-click resets to the neutral value (`reset`, default 0 clamped to the range). */
+function MiniKnob({ label, value, min, max, fmt, title, onChange, reset, showValue }: { label: string; value: number; min: number; max: number; fmt: (v: number) => string; title: string; onChange: (v: number, live: boolean) => void; reset?: number; showValue?: boolean }) {
+  const zero = Math.max(min, Math.min(max, reset ?? 0));
   const frac = (value - min) / (max - min);
   const onDown = (e: React.PointerEvent) => {
     if (e.button !== 0) return;
@@ -131,7 +157,7 @@ function MiniKnob({ label, value, min, max, fmt, title, onChange }: { label: str
     <div className={`mini-knob${changed ? ' changed' : ''}`} title={`${title}: ${fmt(value)} · drag · Alt = fine · double-click = reset`}
       data-fx={label.toLowerCase()} onPointerDown={onDown} onDoubleClick={() => onChange(zero, false)}>
       <div className="mk-dial"><div className="mk-ind" style={{ transform: `rotate(${(frac - 0.5) * 270}deg)` }} /></div>
-      <span>{changed ? fmt(value).replace(' dB', '') : label}</span>
+      <span>{changed || showValue ? fmt(value).replace(' dB', '') : label}</span>
     </div>
   );
 }
